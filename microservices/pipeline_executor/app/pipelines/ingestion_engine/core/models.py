@@ -78,7 +78,6 @@ class PipelineConfig(BaseModel):
 
 class FileSnapshot(BaseModel):
     path: Path = Field(..., description="Relativer oder absoluter Pfad der Datei als eindeutiger Identifier")
-#    size_bytes: int = Field(..., ge=0, description="Dateigröße in Bytes")
     mtime: datetime = Field(..., description="Letzte Modifikationszeit (UTC)")
     file_hash: Optional[str] = Field(
         None, description="Inhalts-Hash (z.B. xxhash/sha256) zur Kollisions- und Änderungsprüfung"
@@ -91,39 +90,47 @@ class FileSnapshot(BaseModel):
 
 
 # --- ASSET REGISTRY MODELL (Das persistente Gedächtnis) ---
-
 class AssetRecord(BaseModel):
-    file_path: Path = Field(..., description="Eindeutiger Primärschlüssel (Dateipfad)")
+    model_config = ConfigDict(from_attributes=True)
+
+    tenant_id: str = Field(..., min_length=1, description="Mandanten-ID (Isolation-Grenze)")
+    project_id: str = Field(..., min_length=1, description="Projekt-ID innerhalb des Mandanten")
+    asset_path: str = Field(..., min_length=1, description="Kanonischer Asset-Pfad innerhalb des Projekts")
+
     last_success_hash: str = Field(..., description="Letzter bekannter Inhalts-Hash")
     last_success_mtime: datetime = Field(..., description="Letzte bekannte Modifikationszeit")
     status: AssetStatus = Field(default=AssetStatus.PENDING, description="Aktueller Verarbeitungsstatus des Assets")
     last_error: Optional[str] = Field(None, description="Letzter Stacktrace/Fehler falls fehlgeschlagen")
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc), description="Letztes Update des Records")
 
-    @field_validator("file_path", mode="before")
-    @classmethod
-    def ensure_path(cls, v):
-        return Path(v) if v else v
-    
-    model_config = ConfigDict(from_attributes=True)
-
 
 # --- JOBLIST (RECONCILIATION RESULT) MODELL ---
-
 class IngestionJob(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    
     job_id: UUID = Field(default_factory=uuid4, description="Eindeutige Job-ID (UUIDv4)")
-    asset_id: Optional[UUID] = Field(None, description="Fremdschlüssel zur verknüpften Asset Registry")
-    original_path: Path = Field(..., description="Quellpfad der Datei")
-    cloud_path: str = Field(..., description="Zielpfad (S3-URI s3://bucket/path oder lokaler Zielpfad)")
+    tenant_id: str = Field(..., min_length=1, description="Mandanten-ID")
+    project_id: str = Field(..., min_length=1, description="Projekt-ID")
+    target_collection: str = Field(..., min_length=1, description="Ziel-Collection in Qdrant")
+    
+    asset_path: str = Field(..., min_length=1, description="Kanonischer Asset-Pfad (Teil des Composite Keys)")
+    original_path: Path = Field(..., description="Lokaler/Quellpfad für die Verarbeitung")
+    s3_path: Optional[str] = Field(None, description="Optionaler S3-Pfad (z. B. s3://bucket/key)")
+
     operation: OperationType = Field(..., description="Art der Operation (create, update, delete)")
     status: JobStatus = Field(default=JobStatus.PENDING, description="Aktueller Verarbeitungsstatus")
     retry_count: int = Field(default=0, ge=0, description="Aktuelle Anzahl der Fehlversuche")
     max_retries: int = Field(default=3, ge=0, description="Maximale Anzahl an Retries vor Dead-Letter")
+
+    target_hash: Optional[str] = Field(None, description="Ziel-Inhalts-Hash für das Ledger-Update")
+    target_mtime: Optional[datetime] = Field(None, description="Ziel-Modifikationszeit für das Ledger-Update")
+
     stacktrace: Optional[str] = Field(None, description="Fehlermeldung / Stacktrace bei Fehlschlag")
     error_code: Optional[str] = Field(None, description="Maschinenlesbarer Fehlercode")
-    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc), description="Erstellungszeitpunkt des Jobs")
-    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc), description="Letztes Update des Job-Status")
-
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    finished_at: Optional[datetime] = Field(None)
+    
     @field_validator("original_path", mode="before")
     @classmethod
     def ensure_path(cls, v):
@@ -133,7 +140,11 @@ class IngestionJob(BaseModel):
 # --- DELTA MODELLE (Reine Änderungs-Pakete vom Core zur Shell) ---
 
 class LedgerFieldDelta(BaseModel):
-    file_path: str
+    model_config = ConfigDict(from_attributes=True)
+    
+    tenant_id: str
+    project_id: str
+    asset_path: str
     delta_operation: Literal["insert", "update_strict", "delete"]
     
     # Optional gehalten: Nur gesetzte Felder (nicht-None) werden geschrieben
@@ -142,14 +153,19 @@ class LedgerFieldDelta(BaseModel):
     last_success_mtime: Optional[datetime] = None
     last_error: Optional[str] = None
 
-    model_config = ConfigDict(from_attributes=True)
-
 
 class JobFieldDelta(BaseModel):
+    model_config = ConfigDict(from_attributes=True, arbitrary_types_allowed=True)
+    
     job_id: Optional[UUID] = Field(default_factory=uuid4)
+    tenant_id: str
+    project_id: str
+    target_collection: str
+    
     asset_path: str
     original_path: Path
-    cloud_path: str
+    s3_path: Optional[str] = None
+    
     operation: OperationType
     delta_operation: Literal["insert", "update_strict", "delete"] = "insert"
     
@@ -166,12 +182,14 @@ class JobFieldDelta(BaseModel):
     def ensure_path(cls, v):
         return Path(v) if v else v
 
-    model_config = ConfigDict(from_attributes=True, arbitrary_types_allowed=True)
-
 
 # --- PIPELINE CONTEXT ---
 class AssetContext(BaseModel):
+    tenant_id: str
+    project_id: str
+    target_collection: str
     path: str
+    
     snapshot_item: Optional[FileSnapshot] = None
     ledger_record: Optional[AssetRecord] = None
 
@@ -193,12 +211,11 @@ class AssetContext(BaseModel):
 class JobContext(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True, from_attributes=True)
     
-    job: Any  
+    job: IngestionJob
     active_command: Optional[JobCommand] = None  
     execution_error: Optional[Exception] = None
     error_message: Optional[str] = None
-    error_classified: bool = False
-    error_severity: Optional[str] = None    
+    error_classified: bool = False    
     new_job_status: Optional[Any] = None
     increment_retry: bool = False
     
