@@ -1,0 +1,25 @@
+services:
+  slide-extractor:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: slide-extractor-dev
+    init: true
+    stdin_open: true
+    tty: true
+    working_dir: /workspace
+    volumes:
+      - ./:/workspace
+      - ../../libs:/spark/libs
+      - ../../projects:/spark/projects
+    environment:
+      PYTHONUNBUFFERED: 1
+      PYTHONPATH: /app:/spark:/spark/libs:/spark/configs:/spark/applications
+      VLLM_BASE_URL: "http://gx10:8000/v1"
+      VLLM_MODEL: "Qwen3.5-9B"
+      VLLM_API_KEY: "EMPTY"
+      FPS: "0.5"
+      DIFF_THRESHOLD: "0.04"
+      # Optionaler Zuschnitt (Breite:Hoehe:X:Y), falls Sprecher-Kachel ausgeblendet werden soll:
+      # FFMPEG_CROP: "1600:1080:0:0"
+    command: ["/bin/bash"]
