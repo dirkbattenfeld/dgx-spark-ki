@@ -5,12 +5,14 @@ from streampipe.basemodels import BaseComponentResult
 # --- STEP 1: Extract LOGIK ---
 class ExtractInput(BaseComponentResult):
     model_config = ConfigDict(arbitrary_types_allowed=True)
-    source_path: str
+    source_path: str #S3 Pfad für Dateizugriff
+    original_path: str  # Originalpfad als Key Qdrant
     extras: Dict[str, Any] = Field(default_factory=dict) 
 
 class RawDocument(BaseComponentResult):
     model_config = ConfigDict(arbitrary_types_allowed=True)
     source_path: str
+    original_path: str
     markdown_content: str
     json_path: str 
     metadata: Dict[str, Any]
@@ -50,6 +52,7 @@ class EmbeddedChunk(BaseModel):
 class EmbedOutput(BaseComponentResult):
     model_config = ConfigDict(arbitrary_types_allowed=True)
     source_path: str
+    original_path: str
     embedded_chunks: List[EmbeddedChunk]
     parent_chunks: List[Any]
     status: str = "success"

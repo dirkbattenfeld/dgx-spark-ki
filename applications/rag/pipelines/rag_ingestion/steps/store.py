@@ -61,7 +61,8 @@ async def store_action(
     errors: List[str] = []
     
     doc_id = embed_output.source_path
-    filename = os.path.basename(doc_id)
+    original_path = str(embed_output.original_path) if embed_output.original_path else ""
+    filename = os.path.basename(original_path or str(doc_id))
     
     qdrant_client = qdrant_service.client
     parent_col = config.parent_collection_name or f"{config.collection_name}_parents"
@@ -76,7 +77,7 @@ async def store_action(
         
         # 2. Idempotenz-Schutz: Altbestände löschen
         purge_filter = Filter(
-            must=[FieldCondition(key="source_path", match=MatchValue(value=doc_id))]
+            must=[FieldCondition(key="source_path", match=MatchValue(value=original_path))]
         )
         await qdrant_client.delete(collection_name=config.collection_name, points_selector=purge_filter)
         await qdrant_client.delete(collection_name=parent_col, points_selector=purge_filter)
@@ -97,7 +98,7 @@ async def store_action(
                     PointStruct(
                         id=str(p.id), 
                         vector={}, 
-                        payload={"text": p.text, "source_path": doc_id, **p.meta}
+                        payload={**p.meta, "text": p.text, "source_path": original_path}
                     )
                 )
             
@@ -130,11 +131,12 @@ async def store_action(
                 raise ValueError(err_msg)
 
             payload = {
+                **ec.chunk.meta,
                 "text": ec.chunk.text,
-                "source_path": doc_id,
-                "parent_doc_id": str(ec.chunk.parent_id),
-                **ec.chunk.meta
+                "source_path": original_path,
+                "parent_doc_id": str(ec.chunk.parent_id)
             }
+            
             if ec.context_preamble:
                 payload["context_preamble"] = ec.context_preamble
 

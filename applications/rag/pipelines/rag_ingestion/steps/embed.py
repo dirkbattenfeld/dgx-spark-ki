@@ -72,6 +72,7 @@ async def embed_action(
 
     return EmbedOutput(
         source_path=chunked_doc.source.source_path,
+        original_path=chunked_doc.source.original_path,
         embedded_chunks=embedded_chunks,
         parent_chunks=chunked_doc.parent_chunks,
         status="success"

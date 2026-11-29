@@ -23,6 +23,7 @@ async def extract_action(input_data: ExtractInput, docling_client: Any, config: 
     
     return RawDocument(
         source_path=input_data.source_path,
+        original_path=input_data.original_path,
         markdown_content=res.get("markdown_content", ""),
         json_path=docling_json_path,
         metadata=res.get("metadata", {}),

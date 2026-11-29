@@ -175,7 +175,7 @@ async def delete_job_payload(context: JobContext, **kwargs: Any) -> None:
 
     try:
         purge_filter = Filter(
-            must=[FieldCondition(key="source_path", match=MatchValue(value=job.s3_path))]
+            must=[FieldCondition(key="source_path", match=MatchValue(value=str(job.original_path)))]
         )
         await qdrant_client.delete(collection_name=collection, points_selector=purge_filter)
         await qdrant_client.delete(
@@ -199,7 +199,9 @@ async def create_job_payload(context: JobContext, **kwargs: Any) -> None:
         job.target_collection,
     )
     try:
-        payload = {"source_path": job.s3_path}
+        payload = {"source_path": job.s3_path,
+                   "original_path": str(job.original_path)
+                   }
         overrides = {"StoreQdrant": {"collection_name": job.target_collection}}
         result = await RagIngestionSingleWrapper().execute(
             incoming_payload=payload, overrides=overrides
