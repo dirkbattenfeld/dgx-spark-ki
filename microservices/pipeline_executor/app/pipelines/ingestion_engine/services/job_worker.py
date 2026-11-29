@@ -101,6 +101,11 @@ class JobWorkerService:
 
                 # --- STAGE 3: Retry vs. DeadLetter Entscheidung ---
                 ctx = DecisionTableRunner.evaluate(ctx, WORKER_STAGE_3_RULES)
+                await EffectExecutionRunner.execute_command(
+                    ctx,
+                    WORKER_EFFECT_REGISTRY,
+                    shared_env=self.shared_env,
+                )
 
             except Exception as e:
                 logger.error(

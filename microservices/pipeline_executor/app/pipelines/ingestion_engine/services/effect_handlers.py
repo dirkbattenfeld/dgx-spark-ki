@@ -255,7 +255,46 @@ async def effect_analyze_error(context: JobContext, **kwargs: Any) -> None:
         )
 
 
+async def effect_delete_artifact_s3(context: JobContext, **kwargs: Any) -> None:
+    """Löscht alle Artefakte zu einem S3-Pfad."""  
+    storage = extract_client("storage_client", **kwargs)
+    s3_path_to_delete = getattr(context.job, "s3_path", None)  
+
+    try:
+        if not s3_path_to_delete:  
+            logger.warning(
+                "⚠️ [Worker Effect] Kein S3-Pfad für Job ID %s vorhanden, überspringe Cleanup.",
+                context.job.job_id,
+            )
+            return
+
+        deleted_uris = await asyncio.to_thread(
+            storage.delete_artifacts_for_uri,
+            s3_path_to_delete,
+        )
+
+        logger.info(
+            "☁️ [Worker Effect] S3-Delete erfolgreich für %s (gelöscht: %d)",
+            s3_path_to_delete,
+            len(deleted_uris) if deleted_uris is not None else 0,
+        )
+    except Exception as e:
+        logger.error(
+            "❌ [Worker Effect] Fehler bei S3-Delete für '%s': %s",
+            s3_path_to_delete,
+            e,
+        )
+        if context.execution_error is None:
+            logger.warning(
+                "⚠️ [Worker Effect] S3-Cleanup-Fehler bei erfolgreichem Job %s wird nur geloggt.",
+                context.job.job_id,
+            )
+    finally:
+        setattr(context, "artifact_cleanup_done", True)
+
+
 WORKER_EFFECT_REGISTRY = {
     JobCommand.EXECUTE_PAYLOAD: effect_execute_job_payload,
     JobCommand.ANALYZE_ERROR: effect_analyze_error,
+    JobCommand.DELETE_ARTIFACT: effect_delete_artifact_s3
 }

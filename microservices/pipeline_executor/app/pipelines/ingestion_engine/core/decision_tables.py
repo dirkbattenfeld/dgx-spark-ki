@@ -326,7 +326,8 @@ WORKER_STAGE_1_RULES = [
     DecisionRule(
         name="TriggerPayloadExecution",
         conditions=[
-            lambda ctx: ctx.job.status == JobStatus.RUNNING and ctx.execution_error is None
+            lambda ctx: ctx.job.status == JobStatus.RUNNING
+            and ctx.execution_error is None
         ],
         actions={"active_command": JobCommand.EXECUTE_PAYLOAD},
     )
@@ -350,7 +351,7 @@ WORKER_STAGE_2_RULES = [
             )
         ],
         actions={
-            "active_command": JobCommand.NONE,
+            "active_command": JobCommand.DELETE_ARTIFACT,
             "error_classified": True,
             "new_job_status": JobStatus.SUCCESS,
             "increment_retry": False,
@@ -401,6 +402,21 @@ WORKER_STAGE_3_RULES = [
         },
     ),
     DecisionRule(
+        name="Error_DeadLetter_CreateOrUpdate",
+        conditions=[
+            lambda ctx: (
+                ctx.execution_error is not None
+                and (ctx.job.retry_count + 1) >= ctx.job.max_retries
+                and ctx.job.operation in {OperationType.CREATE, OperationType.UPDATE}
+            )
+        ],
+        actions={
+            "active_command": JobCommand.DELETE_ARTIFACT,
+            "new_job_status": JobStatus.DEAD_LETTER,
+            "increment_retry": True,
+        },
+    ),
+    DecisionRule(
         name="Error_DeadLetter",
         conditions=[
             lambda ctx: (
@@ -417,6 +433,8 @@ WORKER_STAGE_3_RULES = [
     DecisionRule(
         name="Success_PassThrough",
         conditions=[lambda ctx: ctx.execution_error is None],
-        actions={},
+        actions={
+            "active_command": JobCommand.NONE,
+        },
     ),
 ]

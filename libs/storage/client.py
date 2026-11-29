@@ -78,6 +78,7 @@ class StorageClient:
         fs = self._get_fs(path)
         return fs.exists(path)
 
+    
     def delete(self, bucket: str, filename: str = None):
         path = self._get_full_path(bucket, filename)
         fs = self._get_fs(path)
@@ -88,12 +89,70 @@ class StorageClient:
                 fs.invalidate_cache(path)
         except Exception as e:
             raise RuntimeError(f"Fehler beim Löschen von '{path}': {e}")
+        
     
-    def delete_alt(self, bucket: str, filename: str = None):
-        path = self._get_full_path(bucket, filename)
-        fs = self._get_fs(path)
-        if fs.exists(path):
-            fs.rm(path)
+    def delete_uri(self, uri: str) -> None:
+        """Löscht ein Objekt anhand einer vollqualifizierten URI (z. B. s3://bucket/key oder file:///...)."""
+    
+        if "://" not in uri:
+            raise ValueError(f"❌ '{uri}' ist keine gültige URI mit Protokoll.")
+
+        fs = self._get_fs(uri)
+        try:
+            fs.rm(uri)
+            if hasattr(fs, "invalidate_cache"):
+                fs.invalidate_cache(uri)
+        except Exception as e:
+            raise RuntimeError(f"Fehler beim Löschen von '{uri}': {e}") from e
+        
+    
+    def delete_artifacts_for_uri(self, uri: str) -> list[str]:
+        """
+        Löscht zu einer Basis-URI alle passenden Objekte mit beliebigen angehängten Endungen
+        (z. B. `hash-file.pdf`, `hash-file.docling.json`, `hash-file.pdf.tmp`).
+        Gibt die Liste der tatsächlich gelöschten URIs zurück.
+        """
+        if "://" not in uri:
+            raise ValueError(f"❌ '{uri}' benötigt ein Protokoll (z. B. s3://...).")
+
+        protocol = fsspec.utils.get_protocol(uri)
+        fs = self._get_fs(uri)
+
+        # Basis ohne letzte Endung ermitteln:
+        # 's3://b/ten1/pro1/hash-doc.pdf' -> 's3://b/ten1/pro1/hash-doc'
+        # Falls bereits ohne Endung übergeben, bleibt der Stamm erhalten.
+        last_slash = uri.rfind("/")
+        last_dot = uri.rfind(".")
+        stem_uri = uri[:last_dot] if last_dot > last_slash else uri
+
+        pattern = f"{stem_uri}.*"
+
+        try:
+            matches = fs.glob(pattern)
+            deleted: list[str] = []
+
+            for match in sorted(set(matches)):
+                clean_path = match.replace(f"{protocol}://", "", 1)
+                if protocol == "file" and not clean_path.startswith("/"):
+                    clean_path = "/" + clean_path
+                target_uri = f"{protocol}://{clean_path}"
+
+                if fs.isfile(target_uri):
+                    fs.rm(target_uri)
+                    if hasattr(fs, "invalidate_cache"):
+                        fs.invalidate_cache(target_uri)
+                    deleted.append(target_uri)
+
+            if protocol == "s3":
+                bucket_name = uri.replace("s3://", "", 1).split("/")[0]
+                if bucket_name and hasattr(fs, "invalidate_cache"):
+                    fs.invalidate_cache(bucket_name)
+
+            return deleted
+
+        except Exception as e:
+            raise RuntimeError(f"Fehler beim Löschen von Artefakten für '{pattern}': {e}") from e
+        
             
     def list_files(self, bucket: str, glob_pattern: str = "*"):
         """Gibt eine Liste von vollqualifizierten URLs (s3:// oder file://) zurück."""

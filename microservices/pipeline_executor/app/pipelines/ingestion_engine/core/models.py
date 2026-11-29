@@ -50,7 +50,8 @@ class JobCommand(str, Enum):
     NONE = "NONE"
     EXECUTE_PAYLOAD = "EXECUTE_PAYLOAD"
     ANALYZE_ERROR = "ANALYZE_ERROR"
-    PERSIST_RESULT = "PERSIST_RESULT"
+#   PERSIST_RESULT = "PERSIST_RESULT"
+    DELETE_ARTIFACT = "DELETE_ARTIFACT"
     
     
 # --- CONFIG MODELL ---
@@ -215,7 +216,8 @@ class JobContext(BaseModel):
     active_command: Optional[JobCommand] = None  
     execution_error: Optional[Exception] = None
     error_message: Optional[str] = None
-    error_classified: bool = False    
+    error_classified: bool = False  
+    artifact_cleanup_done: Optional[bool] = False  
     new_job_status: Optional[Any] = None
     increment_retry: bool = False
     
