@@ -2,9 +2,10 @@
 
 import logging
 from typing import List, Optional
-from storage.client import StorageClient
+
 from pipeline.basemodels import BasePipelineEnv
 from rag.pipelines.rag_ingestion.config import IngestionEnvConfig
+from storage.client import StorageClient
 
 logger = logging.getLogger(__name__)
 class PdfIngestionEnv(BasePipelineEnv):

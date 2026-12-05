@@ -5,13 +5,11 @@ from typing import Optional
 from pydantic import BaseModel, Field
 
 # Import der fachlichen Step-Configs
-from rag.pipelines.rag_ingestion.steps.configs import (
-    ChunkConfig,
-    ContextualizeConfig,
-    EmbedConfig,
-    ExtractConfig,
-    StoreConfig,
-)
+from rag.pipelines.rag_ingestion.steps.chunk_models import ChunkConfig
+from rag.pipelines.rag_ingestion.steps.contextualize_models import ContextualizeConfig
+from rag.pipelines.rag_ingestion.steps.embed_models import EmbedConfig
+from rag.pipelines.rag_ingestion.steps.extract_models import ExtractConfig
+from rag.pipelines.rag_ingestion.steps.store_models import StoreConfig
 
 
 class IngestionEnvConfig(BaseModel):
