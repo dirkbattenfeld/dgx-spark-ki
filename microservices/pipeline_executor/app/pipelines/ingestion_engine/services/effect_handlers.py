@@ -209,6 +209,13 @@ async def create_job_payload(context: JobContext, **kwargs: Any) -> None:
         result = await RagIngestionSingleWrapper().execute(
             incoming_payload=payload, overrides=overrides
         )
+        
+        # DEBUG (bei Bedarf aktivieren, wenn Nutzdaten/Bäume inspiziert werden sollen)
+        from observability.helper import format_dict_tree
+        print("\nDEBUG (results engine):", "=" * 60)
+        print(format_dict_tree(result, max_list_items=20))
+        print("\n", "=" * 60)
+        
         status = result.get("status", {})
         if status.get("status") == "failed":
             context.execution_error = RuntimeError(str(status))
