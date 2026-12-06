@@ -202,7 +202,10 @@ async def create_job_payload(context: JobContext, **kwargs: Any) -> None:
         payload = {"source_path": job.s3_path,
                    "original_path": str(job.original_path)
                    }
-        overrides = {"StoreQdrant": {"collection_name": job.target_collection}}
+        overrides = {
+            "Contextualize": {"enabled": False},
+            "StoreQdrant": {"collection_name": job.target_collection}
+            }
         result = await RagIngestionSingleWrapper().execute(
             incoming_payload=payload, overrides=overrides
         )

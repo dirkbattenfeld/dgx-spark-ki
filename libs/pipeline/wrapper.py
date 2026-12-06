@@ -133,7 +133,7 @@ class BasePipelineWrapper(ABC):
         """Binäre Status-Aggregation: 'success' nur wenn alle 'success' sind."""
         if not statuses:
             return "unknown"
-        return "success" if all(s == "success" for s in statuses) else "failed"
+        return "success" if all((s == "success" or s == "skipped") for s in statuses) else "failed"
 
     
     def aggregate_statuses_from_paths(
