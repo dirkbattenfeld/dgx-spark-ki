@@ -37,6 +37,7 @@ def evaluate_extract_result(
     raw_response: Optional[Dict[str, Any]],
     markdown_content: str,
     metadata: Dict[str, Any],
+    confidence: Optional[float] = None,
     config: ExtractConfig,
     action_error: Optional[Exception] = None,
 ) -> StepEvaluation:
@@ -45,6 +46,7 @@ def evaluate_extract_result(
         "has_response": bool(raw_response),
         "markdown_chars": len(markdown_content),
         "metadata_keys": sorted(list(metadata.keys())),
+        "confidence": confidence,
     }
 
     if action_error is not None:
@@ -140,18 +142,22 @@ def collect_extract_data(
     markdown_content: str,
     json_path: str,
     metadata: Dict[str, Any],
+    confidence: Optional[float] = None,
     evaluation: StepEvaluation,
 ) -> CollectedStepArtifacts:
     qdrant_doc_payload: Dict[str, Any] = {
         "extract_outcome": evaluation.outcome.value,
         "extract_reason_code": evaluation.reason_code,
     }
-
+    if confidence is not None:
+        qdrant_doc_payload["extract_confidence"] = confidence
+        
     # run_id, source_path und original_path liegen zentral auf PipelineTrace
     summary_data: Dict[str, Any] = {
         "json_path": json_path,
         "markdown_length": len(markdown_content),
         "metadata_present": bool(metadata),
+        "confidence": confidence,
         "outcome": evaluation.outcome.value,
         "reason_code": evaluation.reason_code,
         "continue_pipeline": evaluation.continue_pipeline,
@@ -221,6 +227,15 @@ def _finalize_skipped_extract(
     )
 
 
+def _extract_confidence(res: Dict[str, Any], metadata: Dict[str, Any]) -> Optional[float]:
+    raw_conf = res.get("confidence")
+    if raw_conf is None:
+        raw_conf = metadata.get("confidence")
+    if isinstance(raw_conf, (int, float)):
+        return float(raw_conf)
+    return None
+
+
 async def run_extract_step(
     input_data: ExtractInput,
     docling_client: Any,
@@ -279,17 +294,23 @@ async def run_extract_step(
         )
         if isinstance(res, dict):
             raw_response = res
-            markdown_content = str(res.get("markdown_content") or "")
-            raw_meta = res.get("metadata")
+            markdown_content = str(
+                res.get("markdown") or res.get("markdown_content") or ""
+            )
+            raw_meta = res.get("meta_processed") or res.get("metadata")
             metadata = dict(raw_meta) if isinstance(raw_meta, dict) else {}
+                        
     except Exception as exc:
         action_error = exc
         logger.error(f"💥 [Extract] Fehler bei Docling-Aufruf für {filename}: {exc}")
+
+    confidence = _extract_confidence(raw_response, metadata)
 
     evaluation = evaluate_fn(
         raw_response=raw_response,
         markdown_content=markdown_content,
         metadata=metadata,
+        confidence=confidence,
         config=config,
         action_error=action_error,
     )
@@ -297,6 +318,7 @@ async def run_extract_step(
         markdown_content=markdown_content,
         json_path=docling_json_path,
         metadata=metadata,
+        confidence=confidence,
         evaluation=evaluation,
     )
 

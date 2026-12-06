@@ -274,6 +274,13 @@ class RagIngestionSingleWrapper(BasePipelineWrapper):
         raw_results: Any,
         config: RagIngestionConfig,
     ) -> dict[str, Any]:
+        
+        # DEBUG
+        # from observability.helper import format_dict_tree
+        # print("\nDEBUG (process_results / RagIngestionSingleWrapper):", "=" * 60)
+        # print(format_dict_tree(result, max_list_items=20))
+        # print("\n", "=" * 60)
+        
         status_paths = [
             "Extract.status",
             "Chunk.status",

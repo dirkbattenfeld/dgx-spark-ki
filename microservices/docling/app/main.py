@@ -1,12 +1,13 @@
 import io
 import json
 import logging
+import math
 import os
 import sys
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import torch
 from docling.chunking import HybridChunker
@@ -230,12 +231,47 @@ async def extract_document(request: ExtractRequest):
                         
         # Converter aufrufen
         result = state.converter.convert(**convert_kwargs)
-                       
-        doc_dict = result.document.export_to_dict()
+        
+        # --- Einfacher Confidence-Test aus Docling ConversionResult ---
+        conf = getattr(result, "confidence", None)
+        logger.info(
+            "Docling confidence debug: type=%s, repr=%r",
+            type(conf).__name__,
+            conf,
+        )
         
         hybrid_markdown_lines = []
         extracted_tables_json = {}
-        table_counter = 0
+        table_counter = 0 
+        docling_confidence: Optional[float] = None
+        
+        def _finite_float(obj: Any, attr: str) -> Optional[float]:
+            val = getattr(obj, attr, None)
+            if isinstance(val, (int, float)) and math.isfinite(float(val)):
+                return round(float(val), 4)
+            return None
+
+        def _enum_value(obj: Any, attr: str) -> Optional[str]:
+            val = getattr(obj, attr, None)
+            if val is None:
+                return None
+            return val.value if hasattr(val, "value") else str(val)
+
+        conf_obj = getattr(result, "confidence", None)
+        docling_confidence = (
+            _finite_float(conf_obj, "mean_score")
+            or _finite_float(conf_obj, "layout_score")
+            or _finite_float(conf_obj, "parse_score")
+        )
+
+        meta_processed["extracted_tables_count"] = table_counter
+        meta_processed["pages"] = convert_kwargs.get("page_range", "All")
+        meta_processed["confidence"] = docling_confidence
+        meta_processed["confidence_low_score"] = _finite_float(conf_obj, "low_score")
+        meta_processed["confidence_mean_grade"] = _enum_value(conf_obj, "mean_grade")
+        # --- Confidence Test Ende ---
+                       
+        doc_dict = result.document.export_to_dict()
 
         # Dokument chronologisch Element für Element durchlaufen
         for element, level in result.document.iterate_items():
@@ -309,6 +345,7 @@ async def extract_document(request: ExtractRequest):
             "tables_path": tables_output_path,  
             "log_path": log_output_path,
             "status": "extracted",
+            "confidence": docling_confidence,
             "meta_processed": meta_processed,
             "markdown": hybrid_markdown_content  
         }
