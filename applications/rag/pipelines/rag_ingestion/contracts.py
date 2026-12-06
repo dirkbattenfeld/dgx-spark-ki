@@ -50,9 +50,9 @@ class StepEvaluation(BaseModel):
 class CollectedStepArtifacts(BaseModel):
     """
     Gesammelte Informationen eines Steps zur Weiterverteilung:
-    - qdrant_doc_payload: Metadaten/Signale für Qdrant-Chunk-Payloads
+    - qdrant_doc_payload: Metadaten-/Signal-Beitrag dieses Steps für Qdrant-Payloads
     - qdrant_chunk_overrides: optionale chunk-spezifische Ergänzungen (Key = Chunk-Index/ID)
-    - summary_data: verdichtete Kennzahlen/Kontext für Trace, Decision Table & Ledger
+    - summary_data: verdichtete Step-Kennzahlen für Trace, Decision Table & Ledger
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -76,7 +76,6 @@ class StepExecutionRecord(BaseModel):
     finished_at: datetime
     duration_ms: float
     evaluation: StepEvaluation
-    collected_summary: Dict[str, Any] = Field(default_factory=dict)
 
 
 class PipelineTrace(BaseModel):
@@ -97,8 +96,6 @@ class PipelineTrace(BaseModel):
     step_records: List[StepExecutionRecord] = Field(default_factory=list)
     issues: List[DiagnosticIssue] = Field(default_factory=list)
     collected_by_step: Dict[str, CollectedStepArtifacts] = Field(default_factory=dict)
-    qdrant_doc_payload: Dict[str, Any] = Field(default_factory=dict)
-    context_data: Dict[str, Any] = Field(default_factory=dict)
 
     def record_step(
         self,
@@ -111,13 +108,8 @@ class PipelineTrace(BaseModel):
 
         if artifacts is not None:
             self.collected_by_step[record.step_name] = artifacts
-            if artifacts.qdrant_doc_payload:
-                self.qdrant_doc_payload.update(artifacts.qdrant_doc_payload)
-            if artifacts.summary_data:
-                self.context_data[record.step_name] = artifacts.summary_data
 
         self.continue_pipeline = record.evaluation.continue_pipeline
         if not self.continue_pipeline and self.stopped_by_step is None:
             self.stopped_by_step = record.step_name
             self.stop_reason_code = record.evaluation.reason_code
-

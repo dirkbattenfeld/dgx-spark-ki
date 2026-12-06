@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import os
+from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional
 
 from rag.pipelines.rag_ingestion.contracts import (
@@ -25,6 +26,9 @@ from rag.pipelines.rag_ingestion.steps.contextualize_models import (
 logger = logging.getLogger(__name__)
 
 STEP_NAME = "contextualize"
+
+EvaluateFn = Callable[..., StepEvaluation]
+CollectFn = Callable[..., CollectedStepArtifacts]
 
 
 def _build_prompt(document_window: str, chunk: Chunk, config: ContextualizeConfig) -> str:
@@ -94,7 +98,6 @@ def evaluate_contextualize_result(
             )
         )
 
-    # Hohe Fehlerquote über Schwellenwert auswerten
     if total > 0 and error_ratio > config.max_error_ratio:
         if not config.continue_on_error:
             return StepEvaluation(
@@ -114,7 +117,6 @@ def evaluate_contextualize_result(
         outcome = StepOutcome.SUCCESS
         reason_code = "contextualize_ok"
 
-    # Planmäßiges Ende nach diesem Step (z. B. Extraktionsmodus ohne Embed/Store)
     if config.stop_after_step:
         return StepEvaluation(
             step_name=STEP_NAME,
@@ -141,14 +143,13 @@ def evaluate_contextualize_result(
 # ---------------------------------------------------------------------------
 def collect_contextualize_data(
     *,
-    chunked_doc: ChunkedDocument,
     chunks: List[Chunk],
     failed_chunk_indices: List[int],
     evaluation: StepEvaluation,
 ) -> CollectedStepArtifacts:
     chunk_overrides: Dict[str, Dict[str, Any]] = {}
     for idx, chunk in enumerate(chunks):
-        preamble = chunk.meta.get("context_preamble")
+        preamble = (chunk.meta or {}).get("context_preamble")
         if preamble:
             chunk_overrides[str(idx)] = {"context_preamble": preamble}
 
@@ -158,10 +159,8 @@ def collect_contextualize_data(
         "contextualize_has_preambles": len(chunk_overrides) > 0,
     }
 
+    # run_id, source_path und original_path liegen zentral auf PipelineTrace
     summary_data: Dict[str, Any] = {
-        "run_id": chunked_doc.source.original_path,
-        "source_path": chunked_doc.source.source_path,
-        "original_path": chunked_doc.source.original_path,
         "total_chunks": len(chunks),
         "preambles_created": len(chunk_overrides),
         "failed_chunks": len(failed_chunk_indices),
@@ -183,15 +182,11 @@ def collect_contextualize_data(
 # TEIL 3: RUN
 # Steuert Upstream-Gate, Config-Flag, vLLM-Batch, Evaluation, Collect & Trace.
 # ---------------------------------------------------------------------------
-EvaluateFn = Callable[..., StepEvaluation]
-CollectFn = Callable[..., CollectedStepArtifacts]
-
-
 def _build_skipped_contextualize_doc(
     *,
     chunked_doc: ChunkedDocument,
     trace: PipelineTrace,
-    started_at: Any,
+    started_at: datetime,
     enabled: bool,
     upstream_allowed: bool,
     reason_code: str,
@@ -207,7 +202,6 @@ def _build_skipped_contextualize_doc(
         issues=[],
     )
     artifacts = collect_fn(
-        chunked_doc=chunked_doc,
         chunks=chunked_doc.chunks,
         failed_chunk_indices=[],
         evaluation=evaluation,
@@ -222,7 +216,6 @@ def _build_skipped_contextualize_doc(
         finished_at=finished_at,
         duration_ms=(finished_at - started_at).total_seconds() * 1000.0,
         evaluation=evaluation,
-        collected_summary=artifacts.summary_data,
     )
     trace.record_step(record, artifacts)
 
@@ -260,7 +253,6 @@ async def run_contextualize_step(
     upstream_allowed = bool(trace.continue_pipeline)
     enabled = bool(config.enabled)
 
-    # Gate A: Upstream hat Pipeline bereits gestoppt
     if not upstream_allowed:
         return _build_skipped_contextualize_doc(
             chunked_doc=chunked_doc,
@@ -273,7 +265,6 @@ async def run_contextualize_step(
             collect_fn=collect_fn,
         )
 
-    # Gate B: Step per Config deaktiviert -> Pipeline läuft weiter (z. B. initialer Fast-Run)
     if not enabled:
         logger.info(f"⏭️ [Contextualize] Übersprungen (enabled=False): {filename}")
         continue_after_skip = not bool(config.stop_after_step)
@@ -293,7 +284,6 @@ async def run_contextualize_step(
             collect_fn=collect_fn,
         )
 
-    # Reguläre Ausführung
     document_window = (chunked_doc.source.markdown_content or "")[: config.document_window_chars]
     chunks: List[Chunk] = list(chunked_doc.chunks)
     total = len(chunks)
@@ -342,7 +332,6 @@ async def run_contextualize_step(
         config=config,
     )
     artifacts = collect_fn(
-        chunked_doc=chunked_doc,
         chunks=processed_chunks,
         failed_chunk_indices=failed_indices,
         evaluation=evaluation,
@@ -357,8 +346,7 @@ async def run_contextualize_step(
         started_at=started_at,
         finished_at=finished_at,
         duration_ms=(finished_at - started_at).total_seconds() * 1000.0,
-        evaluation=evaluation,
-        collected_summary=artifacts.summary_data,
+        evaluation=evaluation, 
     )
     trace.record_step(record, artifacts)
 
@@ -374,4 +362,3 @@ async def run_contextualize_step(
         trace=trace,
         extras=dict(chunked_doc.extras),
     )
-

@@ -4,6 +4,7 @@ import logging
 import os
 import traceback
 import uuid
+from datetime import datetime
 from typing import Any, Callable, Dict, Generator, List, Optional, Tuple, TypeVar
 
 from qdrant_client.models import (
@@ -32,11 +33,44 @@ STEP_NAME = "store"
 
 T = TypeVar("T")
 
+EvaluateFn = Callable[..., StepEvaluation]
+CollectFn = Callable[..., CollectedStepArtifacts]
+
 
 def _chunk_batch(data: List[T], batch_size: int) -> Generator[List[T], None, None]:
     size = max(1, batch_size)
     for i in range(0, len(data), size):
         yield data[i : i + size]
+
+
+def _collect_doc_enrichment(trace: PipelineTrace) -> Dict[str, Any]:
+    """Führt die qdrant_doc_payload-Beiträge der Steps in Ausführungsreihenfolge zusammen."""
+    ordered_steps: List[str] = [rec.step_name for rec in trace.step_records]
+    for step_name in trace.collected_by_step:
+        if step_name not in ordered_steps:
+            ordered_steps.append(step_name)
+
+    enrichment: Dict[str, Any] = {}
+    for step_name in ordered_steps:
+        artifacts = trace.collected_by_step.get(step_name)
+        if artifacts and artifacts.qdrant_doc_payload:
+            enrichment.update(artifacts.qdrant_doc_payload)
+    return enrichment
+
+
+def _collect_chunk_overrides_by_step(trace: PipelineTrace) -> Dict[str, Dict[str, Dict[str, Any]]]:
+    """Sammelt chunk-spezifische Overrides pro Step in Ausführungsreihenfolge."""
+    ordered_steps: List[str] = [rec.step_name for rec in trace.step_records]
+    for step_name in trace.collected_by_step:
+        if step_name not in ordered_steps:
+            ordered_steps.append(step_name)
+
+    overrides_by_step: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    for step_name in ordered_steps:
+        artifacts = trace.collected_by_step.get(step_name)
+        if artifacts and artifacts.qdrant_chunk_overrides:
+            overrides_by_step[step_name] = artifacts.qdrant_chunk_overrides
+    return overrides_by_step
 
 
 async def _ensure_collections(client: Any, config: StoreConfig) -> str:
@@ -72,14 +106,9 @@ def _build_qdrant_points(
     doc_id: str,
     filename: str,
 ) -> Tuple[List[PointStruct], List[PointStruct]]:
-    """Bereitet Parent- und Child-Points inklusive gesammelter Pipeline-Informationen vor."""
-    chunk_overrides_by_step: Dict[str, Dict[str, Dict[str, Any]]] = {
-        step_name: art.qdrant_chunk_overrides
-        for step_name, art in trace.collected_by_step.items()
-        if art.qdrant_chunk_overrides
-    }
-
-    doc_enrichment: Dict[str, Any] = dict(trace.qdrant_doc_payload)
+    """Bereitet Parent- und Child-Points inklusive gesammelter Step-Beiträge vor."""
+    chunk_overrides_by_step = _collect_chunk_overrides_by_step(trace)
+    doc_enrichment = _collect_doc_enrichment(trace)
 
     parent_points: List[PointStruct] = []
     for p_idx, p in enumerate(embed_output.parent_chunks):
@@ -114,7 +143,6 @@ def _build_qdrant_points(
                 f"(Datei: {filename})."
             )
 
-        # Chunk-spezifische Ergänzungen aus vorgelagerten Steps (z. B. contextualize) bündeln
         per_chunk_extra: Dict[str, Any] = {}
         for _, overrides in chunk_overrides_by_step.items():
             if str(idx) in overrides:
@@ -240,14 +268,13 @@ def evaluate_store_result(
 def collect_store_data(
     *,
     embed_output: EmbedOutput,
-    trace: PipelineTrace,
     config: StoreConfig,
     chunks_stored: int,
     parent_chunks_stored: int,
     evaluation: StepEvaluation,
 ) -> CollectedStepArtifacts:
+    # Nur der eigene Step-Beitrag; das Gesamtdokument-Payload wird aus collected_by_step verdichtet
     qdrant_doc_payload: Dict[str, Any] = {
-        **trace.qdrant_doc_payload,
         "store_collection": config.collection_name,
         "store_chunks_stored": chunks_stored,
         "store_parent_chunks_stored": parent_chunks_stored,
@@ -255,10 +282,8 @@ def collect_store_data(
         "store_reason_code": evaluation.reason_code,
     }
 
+    # run_id, source_path und original_path liegen zentral auf PipelineTrace / IngestionResult
     summary_data: Dict[str, Any] = {
-        "run_id": trace.run_id,
-        "source_path": embed_output.source_path,
-        "original_path": trace.original_path,
         "collection_name": config.collection_name,
         "chunks_total": len(embed_output.embedded_chunks),
         "chunks_stored": chunks_stored,
@@ -282,10 +307,6 @@ def collect_store_data(
 # TEIL 3: RUN
 # Steuert Upstream-Gate, Config-Flag, Child-Point-Bedingung, Qdrant-Upsert & Result.
 # ---------------------------------------------------------------------------
-EvaluateFn = Callable[..., StepEvaluation]
-CollectFn = Callable[..., CollectedStepArtifacts]
-
-
 def _build_ingestion_result(
     *,
     embed_output: EmbedOutput,
@@ -297,13 +318,11 @@ def _build_ingestion_result(
     artifacts: CollectedStepArtifacts,
     errors: List[str],
 ) -> IngestionResult:
-    # Gesamtstatus: bei hartem Step-Fehler/Abbruch in `store` oder früherem Step entsprechend abbilden
     if evaluation.outcome == StepOutcome.FAILED:
         final_outcome = StepOutcome.FAILED
     elif evaluation.outcome == StepOutcome.DEGRADED:
         final_outcome = StepOutcome.DEGRADED
     elif trace.stopped_by_step is not None and trace.stopped_by_step != STEP_NAME:
-        # Früherer Step hat Pipeline gestoppt (z. B. fehlende Chunks oder Qualitäts-Gate)
         earlier_records = [r for r in trace.step_records if r.step_name == trace.stopped_by_step]
         final_outcome = earlier_records[-1].evaluation.outcome if earlier_records else evaluation.outcome
     else:
@@ -335,7 +354,7 @@ def _build_ingestion_result(
         continue_pipeline=trace.continue_pipeline,
         stopped_by_step=trace.stopped_by_step,
         stop_reason_code=trace.stop_reason_code,
-        qdrant_doc_payload=dict(trace.qdrant_doc_payload),
+        qdrant_doc_payload=_collect_doc_enrichment(trace),
         evaluation=evaluation,
         artifacts=artifacts,
         trace=trace,
@@ -348,7 +367,7 @@ def _finalize_skipped_store(
     embed_output: EmbedOutput,
     trace: PipelineTrace,
     config: StoreConfig,
-    started_at: Any,
+    started_at: datetime,
     enabled: bool,
     upstream_allowed: bool,
     reason_code: str,
@@ -373,7 +392,6 @@ def _finalize_skipped_store(
     )
     artifacts = collect_fn(
         embed_output=embed_output,
-        trace=trace,
         config=config,
         chunks_stored=0,
         parent_chunks_stored=0,
@@ -389,7 +407,6 @@ def _finalize_skipped_store(
         finished_at=finished_at,
         duration_ms=(finished_at - started_at).total_seconds() * 1000.0,
         evaluation=evaluation,
-        collected_summary=artifacts.summary_data,
     )
     trace.record_step(record, artifacts)
 
@@ -427,7 +444,6 @@ async def run_store_step(
     upstream_allowed = bool(trace.continue_pipeline)
     enabled = bool(config.enabled)
 
-    # Gate A: Upstream hat Pipeline gestoppt
     if not upstream_allowed:
         return _finalize_skipped_store(
             embed_output=embed_output,
@@ -442,7 +458,6 @@ async def run_store_step(
             collect_fn=collect_fn,
         )
 
-    # Gate B: Speichern auf Qdrant per Config deaktiviert
     if not enabled:
         logger.info(f"⏭️ [Store] Übersprungen (enabled=False): {filename}")
         return _finalize_skipped_store(
@@ -458,7 +473,6 @@ async def run_store_step(
             collect_fn=collect_fn,
         )
 
-    # Gate C: Mindestens 1 valider Child-Point erforderlich
     if len(embed_output.embedded_chunks) < 1:
         logger.info(f"⏭️ [Store] Keine validen Child-Points für {filename} -> kein Qdrant-Schreiben.")
         no_child_issue = DiagnosticIssue(
@@ -481,7 +495,6 @@ async def run_store_step(
             collect_fn=collect_fn,
         )
 
-    # Regulärer Qdrant-Schreiblauf (Child-Points + Parent-Points)
     parent_chunks_stored = 0
     child_chunks_stored = 0
     errors: List[str] = []
@@ -495,7 +508,6 @@ async def run_store_step(
     try:
         parent_col = await _ensure_collections(qdrant_client, config)
 
-        # Idempotenz: Altbestände bereinigen
         purge_filter = Filter(
             must=[FieldCondition(key="source_path", match=MatchValue(value=original_path))]
         )
@@ -511,12 +523,10 @@ async def run_store_step(
             filename=filename,
         )
 
-        # Child-Points zuerst (oder parallel/sequenziell gebatcht) schreiben
         for batch in _chunk_batch(child_points, b_size_child):
             await qdrant_client.upsert(collection_name=config.collection_name, points=batch)
             child_chunks_stored += len(batch)
 
-        # Parent-Points gebatcht schreiben
         for batch in _chunk_batch(parent_points, b_size_parent):
             await qdrant_client.upsert(collection_name=parent_col, points=batch)
             parent_chunks_stored += len(batch)
@@ -544,7 +554,6 @@ async def run_store_step(
     )
     artifacts = collect_fn(
         embed_output=embed_output,
-        trace=trace,
         config=config,
         chunks_stored=child_chunks_stored,
         parent_chunks_stored=parent_chunks_stored,
@@ -560,8 +569,7 @@ async def run_store_step(
         started_at=started_at,
         finished_at=finished_at,
         duration_ms=(finished_at - started_at).total_seconds() * 1000.0,
-        evaluation=evaluation,
-        collected_summary=artifacts.summary_data,
+        evaluation=evaluation,   
     )
     trace.record_step(record, artifacts)
 

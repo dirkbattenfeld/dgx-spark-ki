@@ -2,6 +2,7 @@
 
 import logging
 import os
+from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional
 
 from rag.pipelines.rag_ingestion.contracts import (
@@ -24,6 +25,9 @@ from rag.pipelines.rag_ingestion.steps.extract_models import RawDocument
 logger = logging.getLogger(__name__)
 
 STEP_NAME = "chunk"
+
+EvaluateFn = Callable[..., StepEvaluation]
+CollectFn = Callable[..., CollectedStepArtifacts]
 
 
 def _parse_chunks(api_children: Any) -> List[Chunk]:
@@ -79,7 +83,6 @@ def evaluate_chunk_result(
         "total_parents": len(parent_chunks),
     }
 
-    # 1. Technischer Fehler aus dem Client-/Action-Aufruf
     if action_error is not None:
         issues.append(
             DiagnosticIssue(
@@ -102,7 +105,6 @@ def evaluate_chunk_result(
             issues=issues,
         )
 
-    # 2. Leere / fehlende Antwort
     if not raw_response:
         issues.append(
             DiagnosticIssue(
@@ -124,7 +126,6 @@ def evaluate_chunk_result(
             issues=issues,
         )
 
-    # 3. Muster-A-Gate auf Dokument-/Step-Ebene: Mindestanzahl Chunks prüfen
     if len(chunks) < config.min_chunks_required:
         issues.append(
             DiagnosticIssue(
@@ -160,7 +161,6 @@ def evaluate_chunk_result(
             issues=issues,
         )
 
-    # 4. Regulärer Erfolgsfall (alle Chunks gehen gemeinsam weiter)
     return StepEvaluation(
         step_name=STEP_NAME,
         continue_pipeline=True,
@@ -173,11 +173,10 @@ def evaluate_chunk_result(
 
 # ---------------------------------------------------------------------------
 # TEIL 2: COLLECT
-# Bündelt Informationen aus Input, Chunks und Evaluation für Qdrant & Trace/Ledger.
+# Bündelt Informationen aus Chunks und Evaluation für Qdrant & Trace/Ledger.
 # ---------------------------------------------------------------------------
 def collect_chunk_data(
     *,
-    raw_doc: RawDocument,
     chunks: List[Chunk],
     parent_chunks: List[ParentChunk],
     evaluation: StepEvaluation,
@@ -189,10 +188,8 @@ def collect_chunk_data(
         "parent_chunk_count": len(parent_chunks),
     }
 
+    # run_id, source_path und original_path liegen zentral auf PipelineTrace
     summary_data: Dict[str, Any] = {
-        "run_id": raw_doc.original_path,
-        "source_path": raw_doc.source_path,
-        "original_path": raw_doc.original_path,
         "total_children": len(chunks),
         "total_parents": len(parent_chunks),
         "outcome": evaluation.outcome.value,
@@ -213,15 +210,11 @@ def collect_chunk_data(
 # TEIL 3: RUN
 # Steuert Upstream-Gate, Config-Flag, Ausführung, Evaluation, Collect & Trace.
 # ---------------------------------------------------------------------------
-EvaluateFn = Callable[..., StepEvaluation]
-CollectFn = Callable[..., CollectedStepArtifacts]
-
-
 def _build_skipped_chunk_document(
     *,
     raw_doc: RawDocument,
     trace: PipelineTrace,
-    started_at: Any,
+    started_at: datetime,
     enabled: bool,
     upstream_allowed: bool,
     reason_code: str,
@@ -237,7 +230,6 @@ def _build_skipped_chunk_document(
         issues=[],
     )
     artifacts = collect_fn(
-        raw_doc=raw_doc,
         chunks=[],
         parent_chunks=[],
         evaluation=evaluation,
@@ -252,7 +244,6 @@ def _build_skipped_chunk_document(
         finished_at=finished_at,
         duration_ms=(finished_at - started_at).total_seconds() * 1000.0,
         evaluation=evaluation,
-        collected_summary=artifacts.summary_data,
     )
     trace.record_step(record, artifacts)
 
@@ -290,7 +281,6 @@ async def run_chunk_step(
     upstream_allowed = bool(trace.continue_pipeline)
     enabled = bool(config.enabled)
 
-    # Gate A: Upstream hat Pipeline bereits gestoppt
     if not upstream_allowed:
         return _build_skipped_chunk_document(
             raw_doc=raw_doc,
@@ -303,7 +293,6 @@ async def run_chunk_step(
             collect_fn=collect_fn,
         )
 
-    # Gate B: Step per Config deaktiviert -> Pipeline läuft weiter
     if not enabled:
         logger.info(f"⏭️ [Chunk] Übersprungen (enabled=False): {filename}")
         return _build_skipped_chunk_document(
@@ -317,7 +306,6 @@ async def run_chunk_step(
             collect_fn=collect_fn,
         )
 
-    # Reguläre Ausführung des Steps
     logger.info(f"🔄 [Chunk] Leite extrahiertes Dokument weiter: {filename}...")
     raw_response: Dict[str, Any] = {}
     chunks: List[Chunk] = []
@@ -347,7 +335,6 @@ async def run_chunk_step(
         action_error=action_error,
     )
     artifacts = collect_fn(
-        raw_doc=raw_doc,
         chunks=chunks,
         parent_chunks=parent_chunks,
         evaluation=evaluation,
@@ -363,7 +350,6 @@ async def run_chunk_step(
         finished_at=finished_at,
         duration_ms=(finished_at - started_at).total_seconds() * 1000.0,
         evaluation=evaluation,
-        collected_summary=artifacts.summary_data,
     )
     trace.record_step(record, artifacts)
 

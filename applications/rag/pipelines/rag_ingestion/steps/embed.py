@@ -2,6 +2,7 @@
 
 import logging
 import os
+from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional
 
 from rag.pipelines.rag_ingestion.contracts import (
@@ -23,6 +24,9 @@ from rag.pipelines.rag_ingestion.steps.embed_models import (
 logger = logging.getLogger(__name__)
 
 STEP_NAME = "embed"
+
+EvaluateFn = Callable[..., StepEvaluation]
+CollectFn = Callable[..., CollectedStepArtifacts]
 
 
 def _build_embedding_texts(chunks: List[Chunk]) -> List[str]:
@@ -131,7 +135,6 @@ def evaluate_embed_result(
 # ---------------------------------------------------------------------------
 def collect_embed_data(
     *,
-    chunked_doc: ChunkedDocument,
     embedded_chunks: List[EmbeddedChunk],
     config: EmbedConfig,
     evaluation: StepEvaluation,
@@ -145,10 +148,8 @@ def collect_embed_data(
         "embed_reason_code": evaluation.reason_code,
     }
 
+    # run_id, source_path und original_path liegen zentral auf PipelineTrace
     summary_data: Dict[str, Any] = {
-        "run_id": chunked_doc.source.original_path,
-        "source_path": chunked_doc.source.source_path,
-        "original_path": chunked_doc.source.original_path,
         "model": config.model,
         "embedded_chunks": len(embedded_chunks),
         "vector_dim": vector_dim,
@@ -170,16 +171,12 @@ def collect_embed_data(
 # TEIL 3: RUN
 # Steuert Upstream-Gate, Config-Flag, Chunk-Vorbedingung, Batch-Embedding & Trace.
 # ---------------------------------------------------------------------------
-EvaluateFn = Callable[..., StepEvaluation]
-CollectFn = Callable[..., CollectedStepArtifacts]
-
-
 def _build_skipped_embed_output(
     *,
     chunked_doc: ChunkedDocument,
     trace: PipelineTrace,
     config: EmbedConfig,
-    started_at: Any,
+    started_at: datetime,
     enabled: bool,
     upstream_allowed: bool,
     reason_code: str,
@@ -202,7 +199,6 @@ def _build_skipped_embed_output(
         issues=issues,
     )
     artifacts = collect_fn(
-        chunked_doc=chunked_doc,
         embedded_chunks=[],
         config=config,
         evaluation=evaluation,
@@ -216,8 +212,7 @@ def _build_skipped_embed_output(
         started_at=started_at,
         finished_at=finished_at,
         duration_ms=(finished_at - started_at).total_seconds() * 1000.0,
-        evaluation=evaluation,
-        collected_summary=artifacts.summary_data,
+        evaluation=evaluation, 
     )
     trace.record_step(record, artifacts)
 
@@ -256,7 +251,6 @@ async def run_embed_step(
     upstream_allowed = bool(trace.continue_pipeline)
     enabled = bool(config.enabled)
 
-    # Gate A: Upstream hat Pipeline bereits gestoppt
     if not upstream_allowed:
         return _build_skipped_embed_output(
             chunked_doc=chunked_doc,
@@ -271,7 +265,6 @@ async def run_embed_step(
             collect_fn=collect_fn,
         )
 
-    # Gate B: Step per Config deaktiviert -> Pipeline läuft weiter
     if not enabled:
         logger.info(f"⏭️ [Embed] Übersprungen (enabled=False): {filename}")
         return _build_skipped_embed_output(
@@ -287,7 +280,6 @@ async def run_embed_step(
             collect_fn=collect_fn,
         )
 
-    # Gate C: Keine ausreichenden Chunks vorhanden -> alles skippen (continue_pipeline=False)
     chunks: List[Chunk] = list(chunked_doc.chunks)
     if len(chunks) < max(1, config.min_chunks_required):
         logger.info(
@@ -321,7 +313,6 @@ async def run_embed_step(
             collect_fn=collect_fn,
         )
 
-    # Reguläre Batch-Ausführung
     texts = _build_embedding_texts(chunks)
     total_chunks = len(texts)
     batch_size = max(1, config.batch_size)
@@ -371,7 +362,6 @@ async def run_embed_step(
         action_error=action_error,
     )
     artifacts = collect_fn(
-        chunked_doc=chunked_doc,
         embedded_chunks=embedded_chunks,
         config=config,
         evaluation=evaluation,
@@ -387,7 +377,6 @@ async def run_embed_step(
         finished_at=finished_at,
         duration_ms=(finished_at - started_at).total_seconds() * 1000.0,
         evaluation=evaluation,
-        collected_summary=artifacts.summary_data,
     )
     trace.record_step(record, artifacts)
 
