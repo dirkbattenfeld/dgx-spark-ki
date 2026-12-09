@@ -232,19 +232,7 @@ async def extract_document(request: ExtractRequest):
         # Converter aufrufen
         result = state.converter.convert(**convert_kwargs)
         
-        # --- Einfacher Confidence-Test aus Docling ConversionResult ---
-        conf = getattr(result, "confidence", None)
-        logger.info(
-            "Docling confidence debug: type=%s, repr=%r",
-            type(conf).__name__,
-            conf,
-        )
-        
-        hybrid_markdown_lines = []
-        extracted_tables_json = {}
-        table_counter = 0 
-        docling_confidence: Optional[float] = None
-        
+        # EXTRAKTION: Docling- & Qualitätsmetriken ---
         def _finite_float(obj: Any, attr: str) -> Optional[float]:
             val = getattr(obj, attr, None)
             if isinstance(val, (int, float)) and math.isfinite(float(val)):
@@ -258,18 +246,64 @@ async def extract_document(request: ExtractRequest):
             return val.value if hasattr(val, "value") else str(val)
 
         conf_obj = getattr(result, "confidence", None)
-        docling_confidence = (
-            _finite_float(conf_obj, "mean_score")
-            or _finite_float(conf_obj, "layout_score")
-            or _finite_float(conf_obj, "parse_score")
-        )
+        docling_confidence = _finite_float(conf_obj, "mean_score")
+        if docling_confidence is None:
+            docling_confidence = _finite_float(conf_obj, "layout_score")
+        if docling_confidence is None:
+            docling_confidence = _finite_float(conf_obj, "parse_score")
 
-        meta_processed["extracted_tables_count"] = table_counter
-        meta_processed["pages"] = convert_kwargs.get("page_range", "All")
-        meta_processed["confidence"] = docling_confidence
-        meta_processed["confidence_low_score"] = _finite_float(conf_obj, "low_score")
-        meta_processed["confidence_mean_grade"] = _enum_value(conf_obj, "mean_grade")
-        # --- Confidence Test Ende ---
+        page_mean_scores: list[float] = []
+        page_low_scores: list[float] = []
+        poor_or_fair_pages_count = 0
+
+        pages_conf = getattr(conf_obj, "pages", None) if conf_obj is not None else None
+        if isinstance(pages_conf, dict):
+            for page_score_obj in pages_conf.values():
+                p_mean = _finite_float(page_score_obj, "mean_score")
+                p_low = _finite_float(page_score_obj, "low_score")
+                if p_mean is not None:
+                    page_mean_scores.append(p_mean)
+                if p_low is not None:
+                    page_low_scores.append(p_low)
+
+                p_mean_grade = (_enum_value(page_score_obj, "mean_grade") or "").lower()
+                p_low_grade = (_enum_value(page_score_obj, "low_grade") or "").lower()
+                if p_mean_grade in {"poor", "fair"} or p_low_grade in {"poor", "fair"}:
+                    poor_or_fair_pages_count += 1
+
+        doc_pages = getattr(result.document, "pages", None)
+        page_count = len(doc_pages) if hasattr(doc_pages, "__len__") else None
+        doc_texts = getattr(result.document, "texts", None)
+        doc_tables = getattr(result.document, "tables", None)
+        doc_pictures = getattr(result.document, "pictures", None)
+        result_errors = getattr(result, "errors", None)
+
+        extract_metrics = {
+            "mean_score": _finite_float(conf_obj, "mean_score"),
+            "low_score": _finite_float(conf_obj, "low_score"),
+            "parse_score": _finite_float(conf_obj, "parse_score"),
+            "layout_score": _finite_float(conf_obj, "layout_score"),
+            "table_score": _finite_float(conf_obj, "table_score"),
+            "ocr_score": _finite_float(conf_obj, "ocr_score"),
+            "mean_grade": _enum_value(conf_obj, "mean_grade"),
+            "low_grade": _enum_value(conf_obj, "low_grade"),
+            "min_page_mean_score": min(page_mean_scores) if page_mean_scores else None,
+            "min_page_low_score": min(page_low_scores) if page_low_scores else None,
+            "poor_or_fair_pages_count": poor_or_fair_pages_count,
+            "page_count": page_count,
+            "text_items_count": len(doc_texts) if hasattr(doc_texts, "__len__") else None,
+            "doc_tables_count": len(doc_tables) if hasattr(doc_tables, "__len__") else None,
+            "pictures_count": len(doc_pictures) if hasattr(doc_pictures, "__len__") else None,
+            "conversion_status": _enum_value(result, "status"),
+            "conversion_errors_count": len(result_errors) if hasattr(result_errors, "__len__") else 0,
+        }
+
+        hybrid_markdown_lines = []
+        extracted_tables_json = {}
+        table_counter = 0
+        table_export_errors = 0
+        
+        # ---- EXTRAKTION ENDE docling Metriken ----
                        
         doc_dict = result.document.export_to_dict()
 
@@ -284,6 +318,7 @@ async def extract_document(request: ExtractRequest):
                     df = element.export_to_dataframe()
                     table_dict = df.to_dict(orient="records")
                 except Exception as table_err:
+                    table_export_errors += 1
                     logger.warning(f"Fehler beim Tabellenexport ({table_id}): {table_err}")
                     table_dict = {"error": f"Konnte Tabellenstruktur nicht extrahieren: {str(table_err)}"}
                 
@@ -323,9 +358,19 @@ async def extract_document(request: ExtractRequest):
         tables_output_path = f"{base_path}.tables.json"  
         log_output_path = f"{base_path}.extract.log.json" 
         
+        md_chars = len(hybrid_markdown_content)
+        extract_metrics["markdown_chars"] = md_chars
+        extract_metrics["extracted_tables_count"] = table_counter
+        extract_metrics["table_export_errors"] = table_export_errors
+        extract_metrics["chars_per_page"] = (
+            round(md_chars / page_count, 1) if page_count and page_count > 0 else None
+        )
+
         meta_processed["extracted_tables_count"] = table_counter
         meta_processed["pages"] = convert_kwargs.get("page_range", "All")
-
+        meta_processed["confidence"] = docling_confidence
+        meta_processed["quality_metrics"] = extract_metrics
+        
         # Ergebnisse wegschreiben
         with storage.open(json_output_path, mode="w") as f:
             json.dump(doc_dict, f, ensure_ascii=False)
@@ -338,6 +383,41 @@ async def extract_document(request: ExtractRequest):
 
         with storage.open(log_output_path, mode="w") as f:
             json.dump(meta_processed, f, ensure_ascii=False, indent=2)
+            
+        # --- LOGGING: Übersichtliche Ausgabe der Extract-Metriken ---
+        logger.info(
+            "\n"
+            "====================================================================\n"
+            "[DOCLING /extract METRICS] %s\n"
+            "--------------------------------------------------------------------\n"
+            "  Status & Format : status=%s | format=%s | pages=%s (count=%s)\n"
+            "  Scores          : mean=%s | low=%s | parse=%s | layout=%s\n"
+            "  Modal-Scores    : table=%s | ocr=%s | grades=(mean=%s, low=%s)\n"
+            "  Seiten-Risiko   : min_page_mean=%s | min_page_low=%s | poor/fair_pages=%s\n"
+            "  Inhalt & Fehler : md_chars=%s | chars/page=%s | tables=%s (err=%s) | conv_err=%s\n"
+            "====================================================================\n",
+            file_name,
+            extract_metrics["conversion_status"],
+            meta_processed["input_format"],
+            meta_processed["pages"],
+            extract_metrics["page_count"],
+            extract_metrics["mean_score"],
+            extract_metrics["low_score"],
+            extract_metrics["parse_score"],
+            extract_metrics["layout_score"],
+            extract_metrics["table_score"],
+            extract_metrics["ocr_score"],
+            extract_metrics["mean_grade"],
+            extract_metrics["low_grade"],
+            extract_metrics["min_page_mean_score"],
+            extract_metrics["min_page_low_score"],
+            extract_metrics["poor_or_fair_pages_count"],
+            extract_metrics["markdown_chars"],
+            extract_metrics["chars_per_page"],
+            extract_metrics["extracted_tables_count"],
+            extract_metrics["table_export_errors"],
+            extract_metrics["conversion_errors_count"],
+        )
 
         return {
             "json_path": json_output_path,
@@ -390,9 +470,12 @@ async def chunk_document_normalized(request: ChunkRequest):
         
         prepared_children = []
         global_child_counter = 1
+        empty_chunks_skipped = 0
+        
         for dl_chunk in base_chunks:
             raw_text = active_chunker.contextualize(chunk=dl_chunk)
             if not raw_text.strip():
+                empty_chunks_skipped += 1
                 continue
 
             page_numbers = set()
@@ -400,7 +483,6 @@ async def chunk_document_normalized(request: ChunkRequest):
             extracted_footnotes = []
             main_chapter = "Hauptdokument"
             
-            # Hier lag der Fehler im Umbau – wir bleiben exakt bei deiner funktionierenden Logik:
             for source_item in dl_chunk.meta.doc_items:
                 if hasattr(source_item, "prov") and source_item.prov:
                     for p in source_item.prov:
@@ -462,7 +544,7 @@ async def chunk_document_normalized(request: ChunkRequest):
         
         current_parent_index = 1
         i = 0
-
+        
         while i < total_children:
             current_window = []
             start_child = prepared_children[i]
@@ -545,6 +627,41 @@ async def chunk_document_normalized(request: ChunkRequest):
                     i += step
             
             current_parent_index += 1
+            
+        # --- Chunk- & Strukturmetriken nach der Schleife aus fertigen Daten berechnen ---
+        child_token_counts = [c["exact_token_count"] for c in prepared_children]
+        parent_token_counts = [p["meta"]["token_estimate"] for p in output_parents]  # [ERGÄNZT]
+        oversized_parents_count = sum(  # [ERGÄNZT]
+            1 for tok_len in parent_token_counts if tok_len > max_model_length
+        )
+        chunks_without_headings = sum(
+            1 for c in prepared_children if c["headings"] == ["Hauptdokument"]
+        )
+        chunks_without_pages = sum(
+            1 for c in prepared_children if not c["page_numbers"]
+        )
+
+        n_children = len(prepared_children)
+        n_parents = len(output_parents)  
+
+        chunk_metrics = {
+            "base_chunks_total": len(base_chunks),
+            "empty_chunks_skipped": empty_chunks_skipped,
+            "children_count": n_children,
+            "parents_count": n_parents,  # [ERGÄNZT]
+            "child_tokens_min": min(child_token_counts) if child_token_counts else 0,
+            "child_tokens_avg": round(sum(child_token_counts) / n_children, 1) if n_children else 0.0,
+            "child_tokens_max": max(child_token_counts) if child_token_counts else 0,
+            "parent_tokens_min": min(parent_token_counts) if parent_token_counts else 0,
+            "parent_tokens_avg": round(sum(parent_token_counts) / n_parents, 1) if n_parents else 0.0, 
+            "parent_tokens_max": max(parent_token_counts) if parent_token_counts else 0,
+            "chunks_without_headings_count": chunks_without_headings,
+            "chunks_without_headings_ratio": (
+                round(chunks_without_headings / n_children, 3) if n_children else 0.0
+            ),
+            "chunks_without_pages_count": chunks_without_pages,
+            "oversized_parents_count": oversized_parents_count,
+        }
 
         # 3. Schritt: Persistierung
         base_path, _ = os.path.splitext(request.json_path)
@@ -556,7 +673,8 @@ async def chunk_document_normalized(request: ChunkRequest):
             "metadata": {
                 "total_parents": len(output_parents),
                 "total_children": len(output_children),
-                "tokenizer": request.config.tokenizer_name
+                "tokenizer": request.config.tokenizer_name,
+                "chunk_metrics": chunk_metrics,
             }
         }
 
@@ -564,6 +682,35 @@ async def chunk_document_normalized(request: ChunkRequest):
             json.dump(response_payload, f, ensure_ascii=False, indent=2)
 
         logger.info(f"Normalisierte Chunks erfolgreich exportiert: {chunks_output_path}")
+        # LOGGING: Übersichtliche Ausgabe der Chunk-Metriken ---
+        logger.info(
+            "\n"
+            "====================================================================\n"
+            "[DOCLING /chunk METRICS] %s\n"
+            "--------------------------------------------------------------------\n"
+            "  Chunks & Parents : children=%s | parents=%s | base=%s | empty_skipped=%s\n"
+            "  Child-Tokens     : min=%s | avg=%s | max=%s (limit=%s)\n"
+            "  Parent-Tokens    : min=%s | avg=%s | max=%s | oversized=%s\n"
+            "  Struktur & Provenance: no_heading=%s (ratio=%s) | no_pages=%s\n"
+            "====================================================================\n",
+            Path(request.json_path).name,
+            len(output_children),
+            len(output_parents),
+            chunk_metrics["base_chunks_total"],
+            chunk_metrics["empty_chunks_skipped"],
+            chunk_metrics["child_tokens_min"],
+            chunk_metrics["child_tokens_avg"],
+            chunk_metrics["child_tokens_max"],
+            max_model_length,
+            chunk_metrics["parent_tokens_min"],
+            chunk_metrics["parent_tokens_avg"],
+            chunk_metrics["parent_tokens_max"],
+            chunk_metrics["oversized_parents_count"],
+            chunk_metrics["chunks_without_headings_count"],
+            chunk_metrics["chunks_without_headings_ratio"],
+            chunk_metrics["chunks_without_pages_count"],
+        )
+                
         return response_payload
 
     except Exception as e:
