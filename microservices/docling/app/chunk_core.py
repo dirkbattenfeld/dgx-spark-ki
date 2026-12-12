@@ -1,12 +1,12 @@
 import logging
-from typing import Any
 import uuid
+from typing import Any
+from text_quality.simple_metrics import compute_simple_text_metrics
 
 from docling.chunking import HybridChunker
 from docling_core.types.doc import DoclingDocument
-from transformers import PreTrainedTokenizerBase
-
 from schemas import ChunkConfig, ChunkLimitExceededError
+from transformers import PreTrainedTokenizerBase
 
 logger = logging.getLogger("docling-service")
 
@@ -202,6 +202,97 @@ def build_normalized_hierarchy(
     return output_parents, output_children
 
 
+DEFAULT_LOW_QUALITY_THRESHOLD = 0.45
+
+def annotate_chunk_quality(
+    output_parents: list[dict[str, Any]],
+    output_children: list[dict[str, Any]],
+    low_quality_threshold: float = DEFAULT_LOW_QUALITY_THRESHOLD,
+) -> dict[str, Any]:
+    """
+    Bewertet Child- und Parent-Texte mit einfachen Text-Metriken, schreibt die
+    Ergebnisse in `meta["text_quality"]` und liefert Aggregatwerte für `chunk_metrics`.
+    """
+    child_scores: list[float] = []
+    child_quality_by_id: dict[str, dict[str, Any]] = {}
+    low_quality_children_count = 0
+    flagged_children_count = 0
+
+    for child in output_children:
+        metrics = compute_simple_text_metrics(child.get("text", ""))
+        score = float(metrics["plausibility_score"])
+        flags = list(metrics["flags"])
+        is_low_quality = score < low_quality_threshold
+
+        quality_meta = {
+            **metrics,
+            "low_quality": is_low_quality,
+        }
+        child["meta"]["text_quality"] = quality_meta
+        child_quality_by_id[child["id"]] = quality_meta
+
+        child_scores.append(score)
+        if is_low_quality:
+            low_quality_children_count += 1
+        if flags:
+            flagged_children_count += 1
+
+    parent_to_child_scores: dict[str, list[float]] = {
+        parent["id"]: [] for parent in output_parents
+    }
+    for child in output_children:
+        parent_id = child.get("parent_id")
+        if parent_id in parent_to_child_scores:
+            parent_to_child_scores[parent_id].append(
+                child_quality_by_id[child["id"]]["plausibility_score"]
+            )
+
+    parent_scores: list[float] = []
+    low_quality_parents_count = 0
+
+    for parent in output_parents:
+        parent_metrics = compute_simple_text_metrics(parent.get("text", ""))
+        linked_scores = parent_to_child_scores.get(parent["id"], [])
+        min_child_score = (
+            round(min(linked_scores), 4) if linked_scores else parent_metrics["plausibility_score"]
+        )
+        effective_score = round(
+            min(float(parent_metrics["plausibility_score"]), min_child_score), 4
+        )
+        is_low_quality = effective_score < low_quality_threshold
+
+        parent["meta"]["text_quality"] = {
+            **parent_metrics,
+            "min_child_plausibility_score": min_child_score,
+            "effective_plausibility_score": effective_score,
+            "low_quality": is_low_quality,
+        }
+        parent_scores.append(effective_score)
+        if is_low_quality:
+            low_quality_parents_count += 1
+
+    n_children = len(output_children)
+    n_parents = len(output_parents)
+
+    return {
+        "child_plausibility_min": min(child_scores) if child_scores else 0.0,
+        "child_plausibility_avg": (
+            round(sum(child_scores) / n_children, 4) if n_children else 0.0
+        ),
+        "low_quality_children_count": low_quality_children_count,
+        "low_quality_children_ratio": (
+            round(low_quality_children_count / n_children, 3) if n_children else 0.0
+        ),
+        "flagged_children_count": flagged_children_count,
+        "parent_plausibility_min": min(parent_scores) if parent_scores else 0.0,
+        "parent_plausibility_avg": (
+            round(sum(parent_scores) / n_parents, 4) if n_parents else 0.0
+        ),
+        "low_quality_parents_count": low_quality_parents_count,
+        "low_quality_threshold": low_quality_threshold,
+    }
+
+
 def build_chunk_metrics(
     base_chunks_total: int,
     empty_chunks_skipped: int,
@@ -258,6 +349,7 @@ def format_chunk_metrics_log(
         "  Child-Tokens     : min=%s | avg=%s | max=%s (limit=%s)\n"
         "  Parent-Tokens    : min=%s | avg=%s | max=%s | oversized=%s\n"
         "  Struktur & Provenance: no_heading=%s (ratio=%s) | no_pages=%s\n"
+        "  Text-Plausibilität: child_avg=%s (min=%s, low=%s/%s) | parent_avg=%s (low=%s)\n"
         "====================================================================\n"
     ) % (
         file_name,
@@ -276,4 +368,10 @@ def format_chunk_metrics_log(
         chunk_metrics["chunks_without_headings_count"],
         chunk_metrics["chunks_without_headings_ratio"],
         chunk_metrics["chunks_without_pages_count"],
+        chunk_metrics.get("child_plausibility_avg", 0.0),
+        chunk_metrics.get("child_plausibility_min", 0.0),
+        chunk_metrics.get("low_quality_children_count", 0),
+        output_children_count,
+        chunk_metrics.get("parent_plausibility_avg", 0.0),
+        chunk_metrics.get("low_quality_parents_count", 0),
     )
