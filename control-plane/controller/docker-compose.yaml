@@ -16,6 +16,7 @@ services:
 #      - "8501:8501"  # Streamlit
 #      - "8888:8888"  # JupyterLab / VS Code Server
     volumes:
+      - ${HF_HOME_PC}:/root/.cache/huggingface
       # nur bei control planes wird der gesamte Workspace des Repos gemountet
       - ../..:/workspace
       # controller root directory
@@ -27,6 +28,8 @@ services:
       # projects dir contains data, logs and configs
       - ../../projects:/spark/projects
     environment:
+      HF_TOKEN: ${HF_TOKEN}
+      HF_HOME: "/root/.cache/huggingface"
       PYTHONUNBUFFERED: 1
       PYTHONPATH: /app:/app/src:/spark/libs:/spark/configs:/spark/applications
 

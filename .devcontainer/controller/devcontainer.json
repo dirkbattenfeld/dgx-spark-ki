@@ -4,8 +4,6 @@
     "../../control-plane/controller/docker-compose.yaml"
   ],
   "service": "controller",
-  "localEnvFile": "../../../.env",
-  "containerEnvFile": "../../../.env",
   "workspaceFolder": "/workspace",
   "shutdownAction": "stopCompose",
   "remoteUser": "root",
