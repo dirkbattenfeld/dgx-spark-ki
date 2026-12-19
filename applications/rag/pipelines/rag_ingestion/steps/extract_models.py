@@ -47,16 +47,15 @@ class ExtractInput(BaseModel):
     extras: Dict[str, Any] = Field(default_factory=dict)
 
     def get_or_init_trace(self) -> PipelineTrace:
-        if self.trace is not None:
-            return self.trace
-        return PipelineTrace(
-            run_id=self.original_path,
-            source_path=self.source_path,
-            original_path=self.original_path,
-            asset_id=self.asset_id,
-            continue_pipeline=True,
-        )
-
+        if self.trace is None:
+            self.trace = PipelineTrace(
+                run_id=self.original_path,
+                source_path=self.source_path,
+                original_path=self.original_path,
+                asset_id=self.asset_id,
+                continue_pipeline=True,
+            )
+        return self.trace
 
 class RawDocument(BaseModel):
     """Ausgangszustand aus Step 1 (Extract) mit Evaluation, Diagnose und Trace."""

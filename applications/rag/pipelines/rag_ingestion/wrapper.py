@@ -1,26 +1,103 @@
 # applications/rag/pipelines/rag_ingestion/wrapper.py
 # Wrappt die gesamte RAG Ingestion pipeline, so dass sie über eine Registry
 # mit einer factory gebaut werden kann und über eine generische FastAPIBridge
-# bereitgestellt werden kann 
+# bereitgestellt werden kann.
 # 1. RagIngestionSingleWrapper: Erwartet {"source_path": "Pfad"}
-# 2. RagIngestionStreamingWarapper: Erwartet bucket name / directory und führt einen scan durch
+# 2. RagIngestionStreamingWrapper: Erwartet bucket name / directory und führt einen scan durch
+
+# applications/rag/pipelines/rag_ingestion/wrapper.py
+# Wrappt die gesamte RAG Ingestion pipeline, so dass sie über eine Registry
+# mit einer factory gebaut werden kann und über eine generische FastAPIBridge
+# bereitgestellt werden kann.
+# 1. RagIngestionSingleWrapper: Erwartet {"source_path": "Pfad"}
+# 2. RagIngestionStreamingWrapper: Erwartet bucket name / directory und führt einen scan durch
 
 import logging
-from typing import Any, Dict, List, Literal, Optional, Type
+from typing import Any, Dict, List, Literal, Optional, Tuple, Type
 
-from rag.pipelines.rag_ingestion.config import RagIngestionConfig
-from rag.pipelines.rag_ingestion.pipeline import RagIngestionPipeline
-
+from pydantic import BaseModel, ConfigDict, Field
 from pipeline.runner import BasePipelineRunner
 from pipeline.wrapper import BasePipelineWrapper
+from rag.pipelines.rag_ingestion.config import RagIngestionConfig
+from rag.pipelines.rag_ingestion.contracts import DiagnosticIssue
+from rag.pipelines.rag_ingestion.pipeline import RagIngestionPipeline
 
 logger = logging.getLogger(__name__)
 
 
+class StepTimelineEntry(BaseModel):
+    """Einzelner Eintrag im Ausführungs-Zeitstrahl eines Pipeline-Laufs."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    step_name: str
+    enabled: bool = True
+    upstream_allowed: bool = True
+    executed: bool = False
+    duration_ms: Optional[float] = None
+    outcome: Optional[str] = None
+    reason_code: Optional[str] = None
+    continue_pipeline: Optional[bool] = None
+    metrics: Dict[str, Any] = Field(default_factory=dict)
+    summary: Dict[str, Any] = Field(default_factory=dict)
+
+
+class PipelineControlSummary(BaseModel):
+    """Steuerungs- und Fehlerzustand des Gesamtlaufs für Engine, Decision Table & Ledger."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    continue_pipeline: bool = True
+    stopped_by_step: Optional[str] = None
+    stop_reason_code: Optional[str] = None
+    has_errors: bool = False
+    has_retryable_error: bool = False
+    error_codes: List[str] = Field(default_factory=list)
+    retryable_error_codes: List[str] = Field(default_factory=list)
+
+
+class ProjectedDocumentObservability(BaseModel):
+    """Verbindlicher Projektionsvertrag eines Single-Ingestion-Laufs für Engine & Ledger."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    runner_run_id: Optional[str] = None
+    run_id: Optional[str] = None
+    original_path: Optional[str] = None
+    source_path: Optional[str] = None
+    asset_id: Optional[str] = None
+    collection_name: Optional[str] = None
+    status: Optional[str] = None
+    outcome: Optional[str] = None
+    stage_statuses: Dict[str, Any] = Field(default_factory=dict)
+    control: PipelineControlSummary = Field(default_factory=PipelineControlSummary)
+    counts: Dict[str, Any] = Field(default_factory=dict)
+    steps: List[StepTimelineEntry] = Field(default_factory=list)
+    issues: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class SingleIngestionProjectionResponse(BaseModel):
+    """Äußeres Ergebnisformat von RagIngestionSingleWrapper.process_results."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    results: List[ProjectedDocumentObservability] = Field(default_factory=list)
+    status: str = "empty"
+
+
 class RagIngestionSingleWrapper(BasePipelineWrapper):
     """
-    Spezifischer Wrapper für die RAG Ingestion Pipeline.
+    Wrapper für die RAG Ingestion Pipeline im Single-Modus.
+    Projiziert den serialisierten history_pool auf einen stabilen Pydantic-Vertrag.
     """
+
+    CANONICAL_STAGES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
+        ("Extract", ("Extract", "extract")),
+        ("Chunk", ("Chunk", "chunk")),
+        ("Contextualize", ("Contextualize", "contextualize")),
+        ("Embeddings", ("Embeddings", "embeddings", "embed")),
+        ("StoreQdrant", ("StoreQdrant", "store_qdrant", "store")),
+    )
 
     @property
     def pipeline_id(self) -> str:
@@ -44,260 +121,267 @@ class RagIngestionSingleWrapper(BasePipelineWrapper):
         config: RagIngestionConfig,
         incoming_payload: Optional[dict[str, Any]] = None,
     ) -> list[dict[str, Any]]:
-        
-        if not incoming_payload or "source_path" not in incoming_payload :
-            logger.error("❌ [SingleWrapper] Kein Payload übergeben. Im Single-Modus wird ein initialer Input benötigt.")
+        if not incoming_payload or "source_path" not in incoming_payload:
+            logger.error(
+                "❌ [SingleWrapper] Kein Payload übergeben. "
+                "Im Single-Modus wird ein initialer Input benötigt."
+            )
             return []
         return [incoming_payload]
 
     @staticmethod
-    def _get_attr_or_key(obj: Any, name: str, default: Any = None) -> Any:
-        if obj is None:
+    def _enum_or_value(val: Any) -> Any:
+        return val.value if hasattr(val, "value") else val
+
+    @staticmethod
+    def _read_field(obj: Any, field: str, default: Any = None) -> Any:
+        if not isinstance(obj, dict):
             return default
-        if isinstance(obj, dict):
-            return obj.get(name, default)
-        return getattr(obj, name, default)
+        return obj.get(field, default)
 
     @classmethod
     def _extract_from_history_pool(
         cls,
         history_pool: Any,
-    ) -> tuple[Optional[Any], Optional[Any], Dict[str, Any], Optional[str]]:
+    ) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any], Optional[str]]:
         """
-        Extrahiert (trace, final_step_obj, stage_statuses, runner_run_id)
-        aus dem `history_pool`-Dict eines Single-Pipeline-Laufs.
+        Liest (trace_dict, final_step_dict, stage_statuses, runner_run_id)
+        direkt aus den serialisierten Step-Snapshots des `history_pool`.
         """
         stage_statuses: Dict[str, Any] = {}
-        trace: Optional[Any] = None
-        final_obj: Optional[Any] = None
+        trace_dict: Dict[str, Any] = {}
+        final_step: Dict[str, Any] = {}
         runner_run_id: Optional[str] = None
 
         if not isinstance(history_pool, dict):
-            return None, history_pool, stage_statuses, None
+            return trace_dict, final_step, stage_statuses, None
 
         meta = history_pool.get("_meta")
         if isinstance(meta, dict):
             runner_run_id = meta.get("run_id")
 
-        # Bekannte Stage-Namen in Pipeline-Reihenfolge (inkl. Fallback auf Kleinschreibung)
-        canonical_stages = (
-            ("Extract", ("Extract", "extract")),
-            ("Chunk", ("Chunk", "chunk")),
-            ("Contextualize", ("Contextualize", "contextualize")),
-            ("Embeddings", ("Embeddings", "embeddings", "embed")),
-            ("StoreQdrant", ("StoreQdrant", "store_qdrant", "store")),
-        )
+        matched_keys: set[str] = {"_meta"}
 
-        seen_keys: set[str] = {"_meta"}
+        for canonical_name, aliases in cls.CANONICAL_STAGES:
+            for key in aliases:
+                step_snapshot = history_pool.get(key)
+                if isinstance(step_snapshot, dict):
+                    matched_keys.add(key)
+                    final_step = step_snapshot
 
-        for canonical_name, candidates in canonical_stages:
-            for key in candidates:
-                if key in history_pool and history_pool[key] is not None:
-                    seen_keys.add(key)
-                    step_obj = history_pool[key]
-                    final_obj = step_obj
-
-                    status_val = cls._get_attr_or_key(step_obj, "status")
+                    status_val = cls._read_field(step_snapshot, "status")
                     if status_val is not None:
-                        stage_statuses[canonical_name] = status_val
+                        stage_statuses[canonical_name] = cls._enum_or_value(status_val)
 
-                    step_trace = cls._get_attr_or_key(step_obj, "trace")
-                    if step_trace is not None:
-                        trace = step_trace
+                    step_trace = cls._read_field(step_snapshot, "trace")
+                    if isinstance(step_trace, dict):
+                        trace_dict = step_trace
+                    break
 
-        # Falls weitere Step-Keys im history_pool liegen
-        for key, step_obj in history_pool.items():
-            if key not in seen_keys and step_obj is not None:
-                final_obj = step_obj
-                status_val = cls._get_attr_or_key(step_obj, "status")
-                if status_val is not None:
-                    stage_statuses[key] = status_val
-                step_trace = cls._get_attr_or_key(step_obj, "trace")
-                if step_trace is not None:
-                    trace = step_trace
+        for key, step_snapshot in history_pool.items():
+            if key in matched_keys or not isinstance(step_snapshot, dict):
+                continue
+            final_step = step_snapshot
+            status_val = cls._read_field(step_snapshot, "status")
+            if status_val is not None:
+                stage_statuses[key] = cls._enum_or_value(status_val)
+            step_trace = cls._read_field(step_snapshot, "trace")
+            if isinstance(step_trace, dict):
+                trace_dict = step_trace
 
-        return trace, final_obj, stage_statuses, runner_run_id
+        return trace_dict, final_step, stage_statuses, runner_run_id
 
     @staticmethod
     def _serialize_issue(issue: Any) -> Dict[str, Any]:
-        if hasattr(issue, "model_dump") and callable(issue.model_dump):
+        if isinstance(issue, DiagnosticIssue):
             return issue.model_dump(mode="json")
         if isinstance(issue, dict):
             return dict(issue)
         return {
-            "code": getattr(issue, "code", "UNKNOWN_ISSUE"),
-            "severity": getattr(issue, "severity", "error"),
-            "step": getattr(issue, "step", None),
-            "message": getattr(issue, "message", str(issue)),
-            "retryable": bool(getattr(issue, "retryable", False)),
-            "details": dict(getattr(issue, "details", {}) or {}),
+            "code": "UNKNOWN_ISSUE",
+            "severity": "error",
+            "step": None,
+            "message": str(issue),
+            "retryable": False,
+            "details": {},
         }
 
+    @staticmethod
+    def _collect_error_codes(
+        issues_serialized: List[Dict[str, Any]],
+        *,
+        retryable_only: bool = False,
+    ) -> List[str]:
+        codes: List[str] = []
+        for issue in issues_serialized:
+            if issue.get("severity") != "error":
+                continue
+            if retryable_only and not bool(issue.get("retryable")):
+                continue
+            code = issue.get("code")
+            if code:
+                code_str = str(code).strip()
+                if code_str and code_str not in codes:
+                    codes.append(code_str)
+        return codes
+
     @classmethod
-    def _project_doc_observability(cls, history_pool: Any) -> Dict[str, Any]:
-        """Projiziert einen Single-Pipeline-Lauf auf ein schlankes Observability- & Steuerungs-Dict."""
-        trace, final_obj, stage_statuses, runner_run_id = cls._extract_from_history_pool(
+    def _project_doc_observability(
+        cls,
+        history_pool: Any,
+    ) -> ProjectedDocumentObservability:
+        """Projiziert einen Single-Pipeline-Lauf auf das verbindliche Pydantic-Vertragsmodell."""
+        trace_dict, final_step, stage_statuses, runner_run_id = cls._extract_from_history_pool(
             history_pool
         )
 
-        collected_by_step: Dict[str, Any] = (
-            dict(cls._get_attr_or_key(trace, "collected_by_step", {}) or {})
-            if trace is not None
+        collected_by_step = (
+            trace_dict.get("collected_by_step")
+            if isinstance(trace_dict.get("collected_by_step"), dict)
             else {}
         )
-        step_records: List[Any] = (
-            list(cls._get_attr_or_key(trace, "step_records", []) or [])
-            if trace is not None
+        step_records = (
+            trace_dict.get("step_records")
+            if isinstance(trace_dict.get("step_records"), list)
             else []
         )
-        raw_issues: List[Any] = (
-            list(cls._get_attr_or_key(trace, "issues", []) or [])
-            if trace is not None
-            else list(cls._get_attr_or_key(final_obj, "issues", []) or [])
+        raw_issues = (
+            trace_dict.get("issues")
+            if isinstance(trace_dict.get("issues"), list)
+            else (
+                cls._read_field(final_step, "issues", [])
+                if isinstance(cls._read_field(final_step, "issues", []), list)
+                else []
+            )
         )
 
-        steps_timeline: List[Dict[str, Any]] = []
-        summary_by_step: Dict[str, Any] = {}
+        steps_timeline: List[StepTimelineEntry] = []
 
         for rec in step_records:
-            step_name = cls._get_attr_or_key(rec, "step_name", "unknown")
-            eval_obj = cls._get_attr_or_key(rec, "evaluation")
+            if not isinstance(rec, dict):
+                continue
+            step_name = str(rec.get("step_name") or "unknown")
+            eval_dict = rec.get("evaluation") if isinstance(rec.get("evaluation"), dict) else {}
 
-            art_obj = collected_by_step.get(step_name)
-            step_summary = (
-                dict(cls._get_attr_or_key(art_obj, "summary_data", {}) or {})
-                if art_obj is not None
-                else {}
-            )
-            if step_summary:
-                summary_by_step[step_name] = step_summary
+            art_dict = collected_by_step.get(step_name)
+            raw_summary = art_dict.get("summary_data") if isinstance(art_dict, dict) else None
+            step_summary = dict(raw_summary) if isinstance(raw_summary, dict) else {}
 
-            outcome_val = cls._get_attr_or_key(eval_obj, "outcome")
-            outcome_str = outcome_val.value if hasattr(outcome_val, "value") else outcome_val
+            outcome_val = cls._enum_or_value(eval_dict.get("outcome"))
+            raw_metrics = eval_dict.get("metrics")
 
             steps_timeline.append(
-                {
-                    "step_name": step_name,
-                    "enabled": bool(cls._get_attr_or_key(rec, "enabled", True)),
-                    "upstream_allowed": bool(cls._get_attr_or_key(rec, "upstream_allowed", True)),
-                    "executed": bool(cls._get_attr_or_key(rec, "executed", False)),
-                    "duration_ms": cls._get_attr_or_key(rec, "duration_ms"),
-                    "outcome": outcome_str,
-                    "reason_code": cls._get_attr_or_key(eval_obj, "reason_code"),
-                    "continue_pipeline": cls._get_attr_or_key(eval_obj, "continue_pipeline"),
-                    "metrics": dict(cls._get_attr_or_key(eval_obj, "metrics", {}) or {}),
-                    "summary": step_summary,
-                }
+                StepTimelineEntry(
+                    step_name=step_name,
+                    enabled=bool(rec.get("enabled", True)),
+                    upstream_allowed=bool(rec.get("upstream_allowed", True)),
+                    executed=bool(rec.get("executed", False)),
+                    duration_ms=rec.get("duration_ms"),
+                    outcome=str(outcome_val) if outcome_val is not None else None,
+                    reason_code=eval_dict.get("reason_code"),
+                    continue_pipeline=eval_dict.get("continue_pipeline"),
+                    metrics=dict(raw_metrics) if isinstance(raw_metrics, dict) else {},
+                    summary=step_summary,
+                )
             )
 
         issues_serialized = [cls._serialize_issue(i) for i in raw_issues]
-        error_issues = [i for i in issues_serialized if i.get("severity") == "error"]
-        retryable_errors = [i for i in error_issues if bool(i.get("retryable"))]
+        error_codes = cls._collect_error_codes(issues_serialized, retryable_only=False)
+        retryable_error_codes = cls._collect_error_codes(
+            issues_serialized, retryable_only=True
+        )
 
-        final_status = cls._get_attr_or_key(final_obj, "status")
-        final_outcome_val = cls._get_attr_or_key(final_obj, "outcome")
+        final_status = cls._enum_or_value(cls._read_field(final_step, "status"))
         final_outcome = (
-            final_outcome_val.value
-            if hasattr(final_outcome_val, "value")
-            else (final_outcome_val or final_status)
+            cls._enum_or_value(cls._read_field(final_step, "outcome")) or final_status
         )
 
-        continue_pipeline = (
-            bool(cls._get_attr_or_key(trace, "continue_pipeline", True))
-            if trace is not None
-            else bool(cls._get_attr_or_key(final_obj, "continue_pipeline", True))
-        )
-        stopped_by_step = (
-            cls._get_attr_or_key(trace, "stopped_by_step")
-            if trace is not None
-            else cls._get_attr_or_key(final_obj, "stopped_by_step")
-        )
-        stop_reason_code = (
-            cls._get_attr_or_key(trace, "stop_reason_code")
-            if trace is not None
-            else cls._get_attr_or_key(final_obj, "stop_reason_code")
-        )
-
-        source_path = (
-            cls._get_attr_or_key(trace, "source_path")
-            if trace is not None
-            else cls._get_attr_or_key(final_obj, "source_path")
-        )
-        original_path = (
-            cls._get_attr_or_key(trace, "original_path")
-            if trace is not None
-            else cls._get_attr_or_key(final_obj, "original_path")
+        source_path = trace_dict.get("source_path") or cls._read_field(final_step, "source_path")
+        original_path = trace_dict.get("original_path") or cls._read_field(
+            final_step, "original_path"
         )
         doc_run_id = (
-            cls._get_attr_or_key(trace, "run_id")
-            if trace is not None
-            else cls._get_attr_or_key(final_obj, "run_id")
-        ) or original_path
+            trace_dict.get("run_id")
+            or cls._read_field(final_step, "run_id")
+            or original_path
+        )
 
-        counts = {
-            "chunks_total": cls._get_attr_or_key(final_obj, "chunks_total"),
-            "chunks_stored": cls._get_attr_or_key(final_obj, "chunks_stored"),
-            "parent_chunks_total": cls._get_attr_or_key(final_obj, "parent_chunks_total"),
-            "parent_chunks_stored": cls._get_attr_or_key(final_obj, "parent_chunks_stored"),
-        }
-        counts = {k: v for k, v in counts.items() if v is not None}
+        continue_pipeline = bool(
+            trace_dict.get(
+                "continue_pipeline",
+                cls._read_field(final_step, "continue_pipeline", True),
+            )
+        )
+        stopped_by_step = trace_dict.get("stopped_by_step") or cls._read_field(
+            final_step, "stopped_by_step"
+        )
+        stop_reason_code = trace_dict.get("stop_reason_code") or cls._read_field(
+            final_step, "stop_reason_code"
+        )
 
-        return {
-            "runner_run_id": runner_run_id,
-            "run_id": doc_run_id,
-            "original_path": original_path,
-            "source_path": source_path,
-            "asset_id": cls._get_attr_or_key(trace, "asset_id") if trace is not None else None,
-            "collection_name": cls._get_attr_or_key(final_obj, "collection_name"),
-            "status": final_status or final_outcome,
-            "outcome": final_outcome,
-            "stage_statuses": stage_statuses,
-            "control": {
-                "continue_pipeline": continue_pipeline,
-                "stopped_by_step": stopped_by_step,
-                "stop_reason_code": stop_reason_code,
-                "has_errors": len(error_issues) > 0,
-                "has_retryable_error": len(retryable_errors) > 0,
-                "error_codes": [i.get("code") for i in error_issues if i.get("code")],
-                "retryable_error_codes": [
-                    i.get("code") for i in retryable_errors if i.get("code")
-                ],
-            },
-            "counts": counts,
-            "steps": steps_timeline,
-            "summary_by_step": summary_by_step,
-            "issues": issues_serialized,
+        raw_counts = {
+            "chunks_total": cls._read_field(final_step, "chunks_total"),
+            "chunks_stored": cls._read_field(final_step, "chunks_stored"),
+            "parent_chunks_total": cls._read_field(final_step, "parent_chunks_total"),
+            "parent_chunks_stored": cls._read_field(final_step, "parent_chunks_stored"),
         }
+        counts = {k: v for k, v in raw_counts.items() if v is not None}
+
+        # Bei Bedarf für Diagnose auskommentierbar:
+        # logger.info(
+        #     "🧭 [SingleWrapper] run_id=%s status=%s err_codes=%s retry_codes=%s",
+        #     doc_run_id,
+        #     final_status or final_outcome,
+        #     error_codes,
+        #     retryable_error_codes,
+        # )
+
+        return ProjectedDocumentObservability(
+            runner_run_id=runner_run_id,
+            run_id=doc_run_id,
+            original_path=original_path,
+            source_path=source_path,
+            asset_id=trace_dict.get("asset_id"),
+            collection_name=cls._read_field(final_step, "collection_name"),
+            status=str(final_status or final_outcome) if (final_status or final_outcome) else None,
+            outcome=str(final_outcome) if final_outcome is not None else None,
+            stage_statuses=stage_statuses,
+            control=PipelineControlSummary(
+                continue_pipeline=continue_pipeline,
+                stopped_by_step=stopped_by_step,
+                stop_reason_code=stop_reason_code,
+                has_errors=len(error_codes) > 0,
+                has_retryable_error=len(retryable_error_codes) > 0,
+                error_codes=error_codes,
+                retryable_error_codes=retryable_error_codes,
+            ),
+            counts=counts,
+            steps=steps_timeline,
+            issues=issues_serialized,
+        )
 
     async def process_results(
         self,
         raw_results: Any,
         config: RagIngestionConfig,
     ) -> dict[str, Any]:
-        
-        # DEBUG
-        # from observability.helper import format_dict_tree
-        # print("\nDEBUG (process_results / RagIngestionSingleWrapper):", "=" * 60)
-        # print(format_dict_tree(result, max_list_items=20))
-        # print("\n", "=" * 60)
-        
-        status_paths = [
-            "Extract.status",
-            "Chunk.status",
-            "Contextualize.status",
-            "Embeddings.status",
-            "StoreQdrant.status",
-        ]
-
-        status_report = self.aggregate_statuses_from_paths(raw_results, status_paths)
-        projected_results = (
+        projected_items: List[ProjectedDocumentObservability] = (
             [self._project_doc_observability(raw_results)] if raw_results else []
         )
+        overall_status = projected_items[0].status or "empty" if projected_items else "empty"
 
-        return {
-            "results": projected_results,
-            "status": status_report,
-        }
+        # Bei Bedarf für Diagnose auskommentierbar:
+        # logger.info(
+        #     "📦 [SingleWrapper] process_results stages=%s overall_status=%s",
+        #     list(raw_results.keys()) if isinstance(raw_results, dict) else type(raw_results).__name__,
+        #     overall_status,
+        # )
+
+        response = SingleIngestionProjectionResponse(
+            results=projected_items,
+            status=overall_status,
+        )
+        return response.model_dump(mode="json")
             
 class RagIngestionStreamingWrapper(BasePipelineWrapper):
     """

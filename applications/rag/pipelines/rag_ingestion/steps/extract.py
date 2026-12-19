@@ -32,23 +32,97 @@ def _build_docling_json_path(source_path: str) -> str:
     return f"{base_dir}.docling.json"
 
 
+def _extract_observation(
+    raw_response: Dict[str, Any],
+    metadata: Dict[str, Any],
+    markdown_content: str,
+) -> Dict[str, Any]:
+    """
+    Normalisiert die Roh-/Mapping-Ausgabe des /extract-Endpunkts in:
+    - Basis-/Ankerfelder für Bewertung und Gate-Entscheidung
+    - das kanonische `extract_metrics`-Dict aus Docling
+    """
+    extract_metrics: Dict[str, Any] = (
+        dict(raw_response["extract_metrics"])
+        if isinstance(raw_response.get("extract_metrics"), dict)
+        else {}
+    )
+
+    raw_conf = raw_response.get("confidence")
+    if raw_conf is None and isinstance(metadata, dict):
+        raw_conf = metadata.get("confidence")
+    confidence = float(raw_conf) if isinstance(raw_conf, (int, float)) else None
+
+    raw_md_chars = extract_metrics.get("markdown_chars")
+    markdown_chars = (
+        int(raw_md_chars)
+        if isinstance(raw_md_chars, (int, float))
+        else len(markdown_content)
+    )
+
+    extracted_tables_count = int(extract_metrics.get("extracted_tables_count") or 0)
+    table_export_errors = int(extract_metrics.get("table_export_errors") or 0)
+    conversion_errors_count = int(extract_metrics.get("conversion_errors_count") or 0)
+    conversion_status = extract_metrics.get("conversion_status")
+    has_usable_content = bool(markdown_content.strip()) or extracted_tables_count > 0
+
+    return {
+        "has_response": bool(raw_response),
+        "confidence": confidence,
+        "markdown_chars": markdown_chars,
+        "extracted_tables_count": extracted_tables_count,
+        "table_export_errors": table_export_errors,
+        "conversion_status": conversion_status,
+        "conversion_errors_count": conversion_errors_count,
+        "has_usable_content": has_usable_content,
+        "extract_metrics": extract_metrics,
+    }
+
+
 def evaluate_extract_result(
     *,
     raw_response: Optional[Dict[str, Any]],
     markdown_content: str,
     metadata: Dict[str, Any],
-    confidence: Optional[float] = None,
+    observation: Optional[Dict[str, Any]] = None,
     config: ExtractConfig,
     action_error: Optional[Exception] = None,
 ) -> StepEvaluation:
-    issues: List[DiagnosticIssue] = []
+    obs = observation or _extract_observation(
+        raw_response=raw_response or {},
+        metadata=metadata or {},
+        markdown_content=markdown_content,
+    )
+
+    extract_metrics = (
+        dict(obs["extract_metrics"])
+        if isinstance(obs.get("extract_metrics"), dict)
+        else {}
+    )
+    confidence = obs.get("confidence")
+    markdown_chars = int(obs.get("markdown_chars") or 0)
+    extracted_tables_count = int(obs.get("extracted_tables_count") or 0)
+    table_export_errors = int(obs.get("table_export_errors") or 0)
+    conversion_errors_count = int(obs.get("conversion_errors_count") or 0)
+    conversion_status = obs.get("conversion_status")
+    has_usable_content = bool(obs.get("has_usable_content"))
+
+    # Bewertungs-Metriken inkl. Service-Rohmetriken ohne doppelte Verschachtelung
     metrics: Dict[str, Any] = {
         "has_response": bool(raw_response),
-        "markdown_chars": len(markdown_content),
-        "metadata_keys": sorted(list(metadata.keys())),
+        "markdown_chars": markdown_chars,
+        "extracted_tables_count": extracted_tables_count,
+        "table_export_errors": table_export_errors,
+        "conversion_status": conversion_status,
+        "conversion_errors_count": conversion_errors_count,
+        "has_usable_content": has_usable_content,
         "confidence": confidence,
+        "extract_metrics": extract_metrics,
     }
 
+    issues: List[DiagnosticIssue] = []
+
+    # 1. Technischer Fehler beim Aufruf des Microservices
     if action_error is not None:
         issues.append(
             DiagnosticIssue(
@@ -57,20 +131,23 @@ def evaluate_extract_result(
                 step=STEP_NAME,
                 message=f"Fehler bei Docling-Extraktion: {action_error}",
                 retryable=True,
-                details={"exception_type": type(action_error).__name__},
+                details={
+                    "reasons": ["extract_exception"],
+                    "exception_type": type(action_error).__name__,
+                },
             )
         )
         continue_pipeline = bool(config.continue_on_error)
-        outcome = StepOutcome.DEGRADED if continue_pipeline else StepOutcome.FAILED
         return StepEvaluation(
             step_name=STEP_NAME,
             continue_pipeline=continue_pipeline,
-            outcome=outcome,
+            outcome=StepOutcome.DEGRADED if continue_pipeline else StepOutcome.FAILED,
             reason_code="extract_exception",
             metrics=metrics,
             issues=issues,
         )
 
+    # 2. Komplett leere Antwort
     if not raw_response:
         issues.append(
             DiagnosticIssue(
@@ -79,32 +156,74 @@ def evaluate_extract_result(
                 step=STEP_NAME,
                 message="Docling hat keine verwertbare Antwort geliefert.",
                 retryable=True,
+                details={"reasons": ["empty_docling_response"]},
             )
         )
         continue_pipeline = bool(config.continue_on_error)
-        outcome = StepOutcome.DEGRADED if continue_pipeline else StepOutcome.FAILED
         return StepEvaluation(
             step_name=STEP_NAME,
             continue_pipeline=continue_pipeline,
-            outcome=outcome,
+            outcome=StepOutcome.DEGRADED if continue_pipeline else StepOutcome.FAILED,
             reason_code="empty_docling_response",
             metrics=metrics,
             issues=issues,
         )
 
-    if config.min_markdown_chars > 0 and len(markdown_content.strip()) < config.min_markdown_chars:
+    # 3. Grundlegender Abbruch: Extraktion liefert kein verwertbares Ergebnis
+    no_result_reasons: List[str] = []
+    status_norm = str(conversion_status).lower() if conversion_status is not None else ""
+    if status_norm in {"failure", "failed", "error"}:
+        no_result_reasons.append(f"conversion_status={conversion_status}")
+    if not has_usable_content:
+        no_result_reasons.append("no_markdown_and_no_tables")
+    if conversion_errors_count > 0 and not has_usable_content:
+        no_result_reasons.append(f"conversion_errors={conversion_errors_count}")
+
+    if no_result_reasons:
+        issues.append(
+            DiagnosticIssue(
+                code="EXTRACT_NO_RESULT",
+                severity="error",
+                step=STEP_NAME,
+                message=(
+                    f"Extraktion lieferte kein verwertbares Ergebnis "
+                    f"({', '.join(no_result_reasons)})."
+                ),
+                retryable=False,
+                details={
+                    "reasons": no_result_reasons,
+                    "markdown_chars": markdown_chars,
+                    "extracted_tables_count": extracted_tables_count,
+                    "conversion_status": conversion_status,
+                    "conversion_errors_count": conversion_errors_count,
+                },
+            )
+        )
+        return StepEvaluation(
+            step_name=STEP_NAME,
+            continue_pipeline=False,
+            outcome=StepOutcome.FAILED,
+            reason_code=no_result_reasons[0],
+            metrics=metrics,
+            issues=issues,
+        )
+
+    # 4. Optionale Mindesttextlänge (konfigurierbar)
+    stripped_len = len(markdown_content.strip())
+    if config.min_markdown_chars > 0 and stripped_len < config.min_markdown_chars:
         issues.append(
             DiagnosticIssue(
                 code="EXTRACT_LOW_TEXT_VOLUME",
                 severity="warning",
                 step=STEP_NAME,
                 message=(
-                    f"Extrahierter Textumfang ({len(markdown_content.strip())}) liegt unter "
+                    f"Extrahierter Textumfang ({stripped_len}) liegt unter "
                     f"min_markdown_chars ({config.min_markdown_chars})."
                 ),
                 retryable=False,
                 details={
-                    "actual_chars": len(markdown_content.strip()),
+                    "reasons": ["below_min_markdown_chars"],
+                    "actual_chars": stripped_len,
                     "min_markdown_chars": config.min_markdown_chars,
                 },
             )
@@ -145,23 +264,33 @@ def collect_extract_data(
     confidence: Optional[float] = None,
     evaluation: StepEvaluation,
 ) -> CollectedStepArtifacts:
+    has_usable_content = bool(
+        evaluation.metrics.get("has_usable_content", bool(markdown_content.strip()))
+    )
+    extracted_tables_count = int(evaluation.metrics.get("extracted_tables_count") or 0)
+    conversion_errors_count = int(evaluation.metrics.get("conversion_errors_count") or 0)
+
     qdrant_doc_payload: Dict[str, Any] = {
         "extract_outcome": evaluation.outcome.value,
         "extract_reason_code": evaluation.reason_code,
+        "extract_has_usable_content": has_usable_content,
     }
     if confidence is not None:
         qdrant_doc_payload["extract_confidence"] = confidence
-        
-    # run_id, source_path und original_path liegen zentral auf PipelineTrace
+
+    # Verdichtete Kurzfassung für Trace/Ledger (ohne Vollkopie von extract_metrics)
     summary_data: Dict[str, Any] = {
-        "json_path": json_path,
-        "markdown_length": len(markdown_content),
-        "metadata_present": bool(metadata),
-        "confidence": confidence,
         "outcome": evaluation.outcome.value,
         "reason_code": evaluation.reason_code,
         "continue_pipeline": evaluation.continue_pipeline,
         "issue_count": len(evaluation.issues),
+        "json_path": json_path,
+        "markdown_length": len(markdown_content),
+        "has_usable_content": has_usable_content,
+        "extracted_tables_count": extracted_tables_count,
+        "conversion_errors_count": conversion_errors_count,
+        "metadata_present": bool(metadata),
+        "confidence": confidence,
     }
 
     return CollectedStepArtifacts(
@@ -227,15 +356,6 @@ def _finalize_skipped_extract(
     )
 
 
-def _extract_confidence(res: Dict[str, Any], metadata: Dict[str, Any]) -> Optional[float]:
-    raw_conf = res.get("confidence")
-    if raw_conf is None:
-        raw_conf = metadata.get("confidence")
-    if isinstance(raw_conf, (int, float)):
-        return float(raw_conf)
-    return None
-
-
 async def run_extract_step(
     input_data: ExtractInput,
     docling_client: Any,
@@ -299,18 +419,22 @@ async def run_extract_step(
             )
             raw_meta = res.get("meta_processed") or res.get("metadata")
             metadata = dict(raw_meta) if isinstance(raw_meta, dict) else {}
-                        
+
     except Exception as exc:
         action_error = exc
         logger.error(f"💥 [Extract] Fehler bei Docling-Aufruf für {filename}: {exc}")
 
-    confidence = _extract_confidence(raw_response, metadata)
+    observation = _extract_observation(
+        raw_response=raw_response,
+        metadata=metadata,
+        markdown_content=markdown_content,
+    )
 
     evaluation = evaluate_fn(
         raw_response=raw_response,
         markdown_content=markdown_content,
         metadata=metadata,
-        confidence=confidence,
+        observation=observation,
         config=config,
         action_error=action_error,
     )
@@ -318,7 +442,7 @@ async def run_extract_step(
         markdown_content=markdown_content,
         json_path=docling_json_path,
         metadata=metadata,
-        confidence=confidence,
+        confidence=observation.get("confidence"),
         evaluation=evaluation,
     )
 

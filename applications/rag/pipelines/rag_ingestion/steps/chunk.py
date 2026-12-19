@@ -64,25 +64,92 @@ def _parse_parents(api_parents: Any) -> List[ParentChunk]:
     return parsed
 
 
-# ---------------------------------------------------------------------------
-# TEIL 1: EVALUATION (Muster A: Step-/Dokument-Gate, alle oder keiner)
-# Wertet Chunk-Anzahl, Antwort/Fehler und Schwellenwerte aus.
-# ---------------------------------------------------------------------------
+def _chunk_observation(
+    raw_response: Dict[str, Any],
+    chunks: List[Chunk],
+    parent_chunks: List[ParentChunk],
+) -> Dict[str, Any]:
+    """
+    Normalisiert die Roh-/Mapping-Ausgabe des /chunk-Endpunkts in:
+    - Basis-/Ankerfelder für Bewertung und Gate-Entscheidung
+    - das kanonische `chunk_metrics`-Dict aus Docling
+    """
+    response_meta = (
+        dict(raw_response["metadata"])
+        if isinstance(raw_response.get("metadata"), dict)
+        else {}
+    )
+    chunk_metrics: Dict[str, Any] = {}
+    if isinstance(raw_response.get("chunk_metrics"), dict):
+        chunk_metrics = dict(raw_response["chunk_metrics"])
+    elif isinstance(response_meta.get("chunk_metrics"), dict):
+        chunk_metrics = dict(response_meta["chunk_metrics"])
+
+    total_children = len(chunks)
+    total_parents = len(parent_chunks)
+    non_empty_children = sum(1 for c in chunks if c.text and c.text.strip())
+    empty_children_count = total_children - non_empty_children
+    empty_chunks_skipped = int(chunk_metrics.get("empty_chunks_skipped") or 0)
+    has_usable_chunks = non_empty_children > 0
+
+    return {
+        "has_response": bool(raw_response),
+        "total_children": total_children,
+        "total_parents": total_parents,
+        "non_empty_children": non_empty_children,
+        "empty_children_count": empty_children_count,
+        "empty_chunks_skipped": empty_chunks_skipped,
+        "has_usable_chunks": has_usable_chunks,
+        "tokenizer": response_meta.get("tokenizer"),
+        "chunks_path": raw_response.get("chunks_path"),
+        "chunk_metrics": chunk_metrics,
+    }
+
+
 def evaluate_chunk_result(
     *,
     raw_response: Optional[Dict[str, Any]],
     chunks: List[Chunk],
     parent_chunks: List[ParentChunk],
+    observation: Optional[Dict[str, Any]] = None,
     config: ChunkConfig,
     action_error: Optional[Exception] = None,
 ) -> StepEvaluation:
-    issues: List[DiagnosticIssue] = []
+    obs = observation or _chunk_observation(
+        raw_response=raw_response or {},
+        chunks=chunks,
+        parent_chunks=parent_chunks,
+    )
+
+    chunk_metrics = (
+        dict(obs["chunk_metrics"])
+        if isinstance(obs.get("chunk_metrics"), dict)
+        else {}
+    )
+    total_children = int(obs.get("total_children") or 0)
+    total_parents = int(obs.get("total_parents") or 0)
+    non_empty_children = int(obs.get("non_empty_children") or 0)
+    empty_children_count = int(obs.get("empty_children_count") or 0)
+    empty_chunks_skipped = int(obs.get("empty_chunks_skipped") or 0)
+    has_usable_chunks = bool(obs.get("has_usable_chunks"))
+
+    # Bewertungs-Metriken inkl. Service-Rohmetriken ohne doppelte Verschachtelung
     metrics: Dict[str, Any] = {
         "has_response": bool(raw_response),
-        "total_children": len(chunks),
-        "total_parents": len(parent_chunks),
+        "total_children": total_children,
+        "total_parents": total_parents,
+        "non_empty_children": non_empty_children,
+        "empty_children_count": empty_children_count,
+        "empty_chunks_skipped": empty_chunks_skipped,
+        "has_usable_chunks": has_usable_chunks,
+        "tokenizer": obs.get("tokenizer"),
+        "chunks_path": obs.get("chunks_path"),
+        "chunk_metrics": chunk_metrics,
     }
 
+    issues: List[DiagnosticIssue] = []
+
+    # 1. Technischer Fehler beim Aufruf des Microservices
     if action_error is not None:
         issues.append(
             DiagnosticIssue(
@@ -91,20 +158,23 @@ def evaluate_chunk_result(
                 step=STEP_NAME,
                 message=f"Fehler beim Chunking über Docling: {action_error}",
                 retryable=True,
-                details={"exception_type": type(action_error).__name__},
+                details={
+                    "reasons": ["chunk_exception"],
+                    "exception_type": type(action_error).__name__,
+                },
             )
         )
         continue_pipeline = bool(config.continue_on_error)
-        outcome = StepOutcome.DEGRADED if continue_pipeline else StepOutcome.FAILED
         return StepEvaluation(
             step_name=STEP_NAME,
             continue_pipeline=continue_pipeline,
-            outcome=outcome,
+            outcome=StepOutcome.DEGRADED if continue_pipeline else StepOutcome.FAILED,
             reason_code="chunk_exception",
             metrics=metrics,
             issues=issues,
         )
 
+    # 2. Komplett leere Antwort
     if not raw_response:
         issues.append(
             DiagnosticIssue(
@@ -113,32 +183,71 @@ def evaluate_chunk_result(
                 step=STEP_NAME,
                 message="Docling hat keine Chunk-Antwort geliefert.",
                 retryable=True,
+                details={"reasons": ["empty_chunk_response"]},
             )
         )
         continue_pipeline = bool(config.continue_on_error)
-        outcome = StepOutcome.DEGRADED if continue_pipeline else StepOutcome.FAILED
         return StepEvaluation(
             step_name=STEP_NAME,
             continue_pipeline=continue_pipeline,
-            outcome=outcome,
+            outcome=StepOutcome.DEGRADED if continue_pipeline else StepOutcome.FAILED,
             reason_code="empty_chunk_response",
             metrics=metrics,
             issues=issues,
         )
 
-    if len(chunks) < config.min_chunks_required:
+    # 3. Grundlegender Abbruch: keine Chunks oder nur leere Chunks erzeugt
+    no_result_reasons: List[str] = []
+    if total_children == 0:
+        no_result_reasons.append("no_chunks_generated")
+    elif not has_usable_chunks:
+        no_result_reasons.append("only_empty_chunks_generated")
+
+    if no_result_reasons:
+        issues.append(
+            DiagnosticIssue(
+                code="CHUNK_NO_USABLE_CHUNKS",
+                severity="error",
+                step=STEP_NAME,
+                message=(
+                    f"Chunking lieferte keine verwertbaren Chunks "
+                    f"({', '.join(no_result_reasons)})."
+                ),
+                retryable=False,
+                details={
+                    "reasons": no_result_reasons,
+                    "total_children": total_children,
+                    "non_empty_children": non_empty_children,
+                    "empty_children_count": empty_children_count,
+                    "empty_chunks_skipped": empty_chunks_skipped,
+                },
+            )
+        )
+        return StepEvaluation(
+            step_name=STEP_NAME,
+            continue_pipeline=False,
+            outcome=StepOutcome.FAILED,
+            reason_code=no_result_reasons[0],
+            metrics=metrics,
+            issues=issues,
+        )
+
+    # 4. Optionale Mindestanzahl an Chunks (konfigurierbar)
+    if non_empty_children < config.min_chunks_required:
         issues.append(
             DiagnosticIssue(
                 code="CHUNK_INSUFFICIENT_COUNT",
                 severity="warning",
                 step=STEP_NAME,
                 message=(
-                    f"Erzeugte Chunk-Anzahl ({len(chunks)}) liegt unter "
+                    f"Erzeugte verwertbare Chunk-Anzahl ({non_empty_children}) liegt unter "
                     f"min_chunks_required ({config.min_chunks_required})."
                 ),
                 retryable=False,
                 details={
-                    "actual_chunks": len(chunks),
+                    "reasons": ["insufficient_chunks"],
+                    "actual_chunks": total_children,
+                    "non_empty_children": non_empty_children,
                     "min_chunks_required": config.min_chunks_required,
                 },
             )
@@ -171,31 +280,45 @@ def evaluate_chunk_result(
     )
 
 
-# ---------------------------------------------------------------------------
-# TEIL 2: COLLECT
-# Bündelt Informationen aus Chunks und Evaluation für Qdrant & Trace/Ledger.
-# ---------------------------------------------------------------------------
 def collect_chunk_data(
     *,
     chunks: List[Chunk],
     parent_chunks: List[ParentChunk],
     evaluation: StepEvaluation,
 ) -> CollectedStepArtifacts:
+    non_empty_children = int(
+        evaluation.metrics.get(
+            "non_empty_children", sum(1 for c in chunks if c.text and c.text.strip())
+        )
+    )
+    empty_children_count = int(
+        evaluation.metrics.get("empty_children_count", len(chunks) - non_empty_children)
+    )
+    has_usable_chunks = bool(
+        evaluation.metrics.get("has_usable_chunks", non_empty_children > 0)
+    )
+
     qdrant_doc_payload: Dict[str, Any] = {
         "chunk_outcome": evaluation.outcome.value,
         "chunk_reason_code": evaluation.reason_code,
         "chunk_count": len(chunks),
         "parent_chunk_count": len(parent_chunks),
+        "chunk_has_usable_chunks": has_usable_chunks,
     }
 
-    # run_id, source_path und original_path liegen zentral auf PipelineTrace
+    # Verdichtete Kurzfassung für Trace/Ledger (ohne Vollkopie von chunk_metrics)
     summary_data: Dict[str, Any] = {
-        "total_children": len(chunks),
-        "total_parents": len(parent_chunks),
         "outcome": evaluation.outcome.value,
         "reason_code": evaluation.reason_code,
         "continue_pipeline": evaluation.continue_pipeline,
         "issue_count": len(evaluation.issues),
+        "total_children": len(chunks),
+        "total_parents": len(parent_chunks),
+        "non_empty_children": non_empty_children,
+        "empty_children_count": empty_children_count,
+        "has_usable_chunks": has_usable_chunks,
+        "tokenizer": evaluation.metrics.get("tokenizer"),
+        "chunks_path": evaluation.metrics.get("chunks_path"),
     }
 
     return CollectedStepArtifacts(
@@ -206,10 +329,6 @@ def collect_chunk_data(
     )
 
 
-# ---------------------------------------------------------------------------
-# TEIL 3: RUN
-# Steuert Upstream-Gate, Config-Flag, Ausführung, Evaluation, Collect & Trace.
-# ---------------------------------------------------------------------------
 def _build_skipped_chunk_document(
     *,
     raw_doc: RawDocument,
@@ -327,10 +446,17 @@ async def run_chunk_step(
         action_error = exc
         logger.error(f"💥 [Chunk] Fehler beim Chunking für {filename}: {exc}")
 
+    observation = _chunk_observation(
+        raw_response=raw_response,
+        chunks=chunks,
+        parent_chunks=parent_chunks,
+    )
+
     evaluation = evaluate_fn(
         raw_response=raw_response,
         chunks=chunks,
         parent_chunks=parent_chunks,
+        observation=observation,
         config=config,
         action_error=action_error,
     )

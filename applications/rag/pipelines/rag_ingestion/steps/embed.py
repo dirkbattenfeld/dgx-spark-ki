@@ -40,6 +40,56 @@ def _build_embedding_texts(chunks: List[Chunk]) -> List[str]:
     return texts
 
 
+def _embed_observation(
+    *,
+    chunks: List[Chunk],
+    embedded_chunks: List[EmbeddedChunk],
+    config: EmbedConfig,
+) -> Dict[str, Any]:
+    """
+    Normalisiert das Ergebnis des Embedding-Laufs in:
+    - Basis-/Ankerfelder für Bewertung und Gate-Entscheidung
+    - ein kanonisches `embed_metrics`-Dict
+    """
+    expected_count = len(chunks)
+    actual_count = len(embedded_chunks)
+    non_empty_vectors = sum(
+        1
+        for item in embedded_chunks
+        if isinstance(item.dense_vector, list) and len(item.dense_vector) > 0
+    )
+    empty_vectors_count = max(0, actual_count - non_empty_vectors)
+    vector_dim = (
+        len(embedded_chunks[0].dense_vector)
+        if actual_count > 0 and isinstance(embedded_chunks[0].dense_vector, list)
+        else 0
+    )
+    has_embeddings = non_empty_vectors > 0 and vector_dim > 0
+
+    embed_metrics: Dict[str, Any] = {
+        "model": config.model,
+        "batch_size": config.batch_size,
+        "expected_chunks": expected_count,
+        "embedded_chunks": actual_count,
+        "non_empty_vectors": non_empty_vectors,
+        "empty_vectors_count": empty_vectors_count,
+        "vector_dim": vector_dim,
+        "has_embeddings": has_embeddings,
+    }
+
+    return {
+        "model": config.model,
+        "batch_size": config.batch_size,
+        "expected_chunks": expected_count,
+        "embedded_chunks": actual_count,
+        "non_empty_vectors": non_empty_vectors,
+        "empty_vectors_count": empty_vectors_count,
+        "vector_dim": vector_dim,
+        "has_embeddings": has_embeddings,
+        "embed_metrics": embed_metrics,
+    }
+
+
 # ---------------------------------------------------------------------------
 # TEIL 1: EVALUATION
 # Wertet Chunk-Vorhandensein, Vektor-Vollständigkeit und Fehler/Schwellenwerte aus.
@@ -48,22 +98,43 @@ def evaluate_embed_result(
     *,
     chunks: List[Chunk],
     embedded_chunks: List[EmbeddedChunk],
+    observation: Optional[Dict[str, Any]] = None,
     config: EmbedConfig,
     action_error: Optional[Exception] = None,
 ) -> StepEvaluation:
-    expected_count = len(chunks)
-    actual_count = len(embedded_chunks)
-    vector_dim = len(embedded_chunks[0].dense_vector) if actual_count > 0 else 0
+    obs = observation or _embed_observation(
+        chunks=chunks,
+        embedded_chunks=embedded_chunks,
+        config=config,
+    )
 
+    expected_count = int(obs.get("expected_chunks") or 0)
+    actual_count = int(obs.get("embedded_chunks") or 0)
+    non_empty_vectors = int(obs.get("non_empty_vectors") or 0)
+    empty_vectors_count = int(obs.get("empty_vectors_count") or 0)
+    vector_dim = int(obs.get("vector_dim") or 0)
+    has_embeddings = bool(obs.get("has_embeddings"))
+    embed_metrics = (
+        dict(obs["embed_metrics"])
+        if isinstance(obs.get("embed_metrics"), dict)
+        else {}
+    )
+
+    # Bewertungs-Metriken inkl. embed_metrics ohne doppelte step_metrics-Kopie
     metrics: Dict[str, Any] = {
         "model": config.model,
         "batch_size": config.batch_size,
         "expected_chunks": expected_count,
         "embedded_chunks": actual_count,
+        "non_empty_vectors": non_empty_vectors,
+        "empty_vectors_count": empty_vectors_count,
         "vector_dim": vector_dim,
+        "has_embeddings": has_embeddings,
+        "embed_metrics": embed_metrics,
     }
     issues: List[DiagnosticIssue] = []
 
+    # 1. Technischer Fehler beim Aufruf des Embedding-Services
     if action_error is not None:
         issues.append(
             DiagnosticIssue(
@@ -73,6 +144,7 @@ def evaluate_embed_result(
                 message=f"Fehler beim Embedding über Infinity: {action_error}",
                 retryable=True,
                 details={
+                    "reasons": ["embed_exception"],
                     "exception_type": type(action_error).__name__,
                     "model": config.model,
                     "embedded_chunks": actual_count,
@@ -91,20 +163,61 @@ def evaluate_embed_result(
             issues=issues,
         )
 
-    if actual_count != expected_count:
+    # 2. Grundlegender Abbruch: keine brauchbaren Embeddings erzeugt
+    no_embeddings_reasons: List[str] = []
+    if actual_count == 0:
+        no_embeddings_reasons.append("no_embeddings_generated")
+    elif not has_embeddings:
+        no_embeddings_reasons.append("empty_or_zero_dim_vectors")
+
+    if no_embeddings_reasons:
+        issues.append(
+            DiagnosticIssue(
+                code="EMBED_NO_EMBEDDINGS",
+                severity="error",
+                step=STEP_NAME,
+                message=(
+                    f"Embedding lieferte keine nutzbaren Vektoren "
+                    f"({', '.join(no_embeddings_reasons)})."
+                ),
+                retryable=False,
+                details={
+                    "reasons": no_embeddings_reasons,
+                    "model": config.model,
+                    "expected_chunks": expected_count,
+                    "embedded_chunks": actual_count,
+                    "non_empty_vectors": non_empty_vectors,
+                    "empty_vectors_count": empty_vectors_count,
+                },
+            )
+        )
+        return StepEvaluation(
+            step_name=STEP_NAME,
+            continue_pipeline=False,
+            outcome=StepOutcome.FAILED,
+            reason_code=no_embeddings_reasons[0],
+            metrics=metrics,
+            issues=issues,
+        )
+
+    # 3. Teilweise oder inkonsistente Vektoranzahl
+    if actual_count != expected_count or empty_vectors_count > 0:
         issues.append(
             DiagnosticIssue(
                 code="EMBED_COUNT_MISMATCH",
                 severity="error",
                 step=STEP_NAME,
                 message=(
-                    f"Vektoranzahl ({actual_count}) stimmt nicht mit Chunk-Anzahl "
-                    f"({expected_count}) überein."
+                    f"Vektoranzahl ({non_empty_vectors}/{actual_count}) stimmt nicht mit "
+                    f"Chunk-Anzahl ({expected_count}) überein."
                 ),
                 retryable=True,
                 details={
+                    "reasons": ["embed_count_or_vector_mismatch"],
                     "expected_chunks": expected_count,
                     "embedded_chunks": actual_count,
+                    "non_empty_vectors": non_empty_vectors,
+                    "empty_vectors_count": empty_vectors_count,
                 },
             )
         )
@@ -139,24 +252,45 @@ def collect_embed_data(
     config: EmbedConfig,
     evaluation: StepEvaluation,
 ) -> CollectedStepArtifacts:
-    vector_dim = len(embedded_chunks[0].dense_vector) if embedded_chunks else 0
+    vector_dim = int(
+        evaluation.metrics.get(
+            "vector_dim",
+            len(embedded_chunks[0].dense_vector) if embedded_chunks else 0,
+        )
+    )
+    non_empty_vectors = int(
+        evaluation.metrics.get(
+            "non_empty_vectors",
+            sum(
+                1
+                for item in embedded_chunks
+                if isinstance(item.dense_vector, list) and len(item.dense_vector) > 0
+            ),
+        )
+    )
+    has_embeddings = bool(
+        evaluation.metrics.get("has_embeddings", non_empty_vectors > 0 and vector_dim > 0)
+    )
 
     qdrant_doc_payload: Dict[str, Any] = {
         "embed_model": config.model,
         "embed_vector_dim": vector_dim,
+        "embed_has_embeddings": has_embeddings,
         "embed_outcome": evaluation.outcome.value,
         "embed_reason_code": evaluation.reason_code,
     }
 
-    # run_id, source_path und original_path liegen zentral auf PipelineTrace
+    # Verdichtete Kurzfassung für Trace/Ledger ohne Vollkopie von embed_metrics
     summary_data: Dict[str, Any] = {
-        "model": config.model,
-        "embedded_chunks": len(embedded_chunks),
-        "vector_dim": vector_dim,
         "outcome": evaluation.outcome.value,
         "reason_code": evaluation.reason_code,
         "continue_pipeline": evaluation.continue_pipeline,
         "issue_count": len(evaluation.issues),
+        "model": config.model,
+        "embedded_chunks": len(embedded_chunks),
+        "non_empty_vectors": non_empty_vectors,
+        "vector_dim": vector_dim,
+        "has_embeddings": has_embeddings,
     }
 
     return CollectedStepArtifacts(
@@ -195,6 +329,7 @@ def _build_skipped_embed_output(
             "available_chunks": len(chunked_doc.chunks),
             "min_chunks_required": config.min_chunks_required,
             "embedded_chunks": 0,
+            "has_embeddings": False,
         },
         issues=issues,
     )
@@ -212,7 +347,7 @@ def _build_skipped_embed_output(
         started_at=started_at,
         finished_at=finished_at,
         duration_ms=(finished_at - started_at).total_seconds() * 1000.0,
-        evaluation=evaluation, 
+        evaluation=evaluation,
     )
     trace.record_step(record, artifacts)
 
@@ -355,9 +490,16 @@ async def run_embed_step(
                 )
             )
 
+    observation = _embed_observation(
+        chunks=chunks,
+        embedded_chunks=embedded_chunks,
+        config=config,
+    )
+
     evaluation = evaluate_fn(
         chunks=chunks,
         embedded_chunks=embedded_chunks,
+        observation=observation,
         config=config,
         action_error=action_error,
     )

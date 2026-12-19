@@ -203,7 +203,7 @@ async def create_job_payload(context: JobContext, **kwargs: Any) -> None:
                    "original_path": str(job.original_path)
                    }
         overrides = {
-            "Contextualize": {"enabled": False},
+            "Contextualize": {"enabled": True},
             "StoreQdrant": {"collection_name": job.target_collection}
             }
         result = await RagIngestionSingleWrapper().execute(
@@ -213,13 +213,20 @@ async def create_job_payload(context: JobContext, **kwargs: Any) -> None:
         # DEBUG (bei Bedarf aktivieren, wenn Nutzdaten/Bäume inspiziert werden sollen)
         from observability.helper import format_dict_tree
         print("\nDEBUG (results engine):", "=" * 60)
+        
         print(format_dict_tree(result, max_list_items=20))
         print("\n", "=" * 60)
         
-        status = result.get("status", {})
-        if status.get("status") == "failed":
-            context.execution_error = RuntimeError(str(status))
-        logger.info("[Ingestion Pipeline]: result = %s", str(status))
+        status = result.get("status")
+        if status == "failed":
+            first_doc = (result.get("results") or [{}])[0]
+            stop_info = first_doc.get("control") or {}
+            context.execution_error = RuntimeError(
+                f"Ingestion fehlgeschlagen (status={status}, "
+                f"stopped_by={stop_info.get('stopped_by_step')}, "
+                f"reason={stop_info.get('stop_reason_code')})"
+            )
+        logger.info("[Ingestion Pipeline]: result status = %s", status)
     except Exception as e:
         logger.error(
             "[Ingestion Pipeline]: Fehler während der Ausführung von Job ID: %s: %s",

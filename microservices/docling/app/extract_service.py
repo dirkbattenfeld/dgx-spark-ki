@@ -132,6 +132,7 @@ def run_extraction(request: ExtractRequest) -> dict[str, Any]:
         "log_path": log_output_path,
         "status": "extracted",
         "confidence": docling_confidence,
+        "extract_metrics": extract_metrics,
         "meta_processed": meta_processed,
         "markdown": hybrid_markdown_content,
     }

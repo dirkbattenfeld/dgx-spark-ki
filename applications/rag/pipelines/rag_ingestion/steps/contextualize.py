@@ -55,6 +55,59 @@ def _build_prompt(document_window: str, chunk: Chunk, config: ContextualizeConfi
     )
 
 
+def _contextualize_observation(
+    *,
+    chunks: List[Chunk],
+    failed_chunk_indices: List[int],
+    config: ContextualizeConfig,
+) -> Dict[str, Any]:
+    """
+    Normalisiert das Ergebnis des vLLM-Kontextualisierungslaufs in:
+    - Basis-/Ankerfelder für Bewertung und Gate-Entscheidung
+    - ein kanonisches `contextualize_metrics`-Dict
+    """
+    total_chunks = len(chunks)
+    failed_set = set(failed_chunk_indices)
+    failed_count = len(failed_set)
+
+    preambles_created = sum(
+        1
+        for idx, chunk in enumerate(chunks)
+        if idx not in failed_set
+        and bool(((chunk.meta or {}).get("context_preamble") or "").strip())
+    )
+    succeeded_chunks = max(0, total_chunks - failed_count)
+    empty_preambles_count = max(0, succeeded_chunks - preambles_created)
+    error_ratio = round((failed_count / total_chunks), 4) if total_chunks > 0 else 0.0
+    has_preambles = preambles_created > 0
+    sorted_failed_indices = sorted(failed_set)
+
+    contextualize_metrics: Dict[str, Any] = {
+        "total_chunks": total_chunks,
+        "succeeded_chunks": succeeded_chunks,
+        "failed_chunks": failed_count,
+        "preambles_created": preambles_created,
+        "empty_preambles_count": empty_preambles_count,
+        "has_preambles": has_preambles,
+        "error_ratio": error_ratio,
+        "failed_chunk_indices": sorted_failed_indices,
+        "document_window_chars": config.document_window_chars,
+        "no_think": config.no_think,
+    }
+
+    return {
+        "total_chunks": total_chunks,
+        "succeeded_chunks": succeeded_chunks,
+        "failed_chunks": failed_count,
+        "preambles_created": preambles_created,
+        "empty_preambles_count": empty_preambles_count,
+        "has_preambles": has_preambles,
+        "error_ratio": error_ratio,
+        "failed_chunk_indices": sorted_failed_indices,
+        "contextualize_metrics": contextualize_metrics,
+    }
+
+
 # ---------------------------------------------------------------------------
 # TEIL 1: EVALUATION
 # Wertet Chunk-Abdeckung, Teilausfälle, Schwellenwerte und stop_after_step aus.
@@ -63,20 +116,42 @@ def evaluate_contextualize_result(
     *,
     chunks: List[Chunk],
     failed_chunk_indices: List[int],
+    observation: Optional[Dict[str, Any]] = None,
     config: ContextualizeConfig,
 ) -> StepEvaluation:
-    total = len(chunks)
-    failed_count = len(failed_chunk_indices)
-    succeeded_count = max(0, total - failed_count)
-    error_ratio = (failed_count / total) if total > 0 else 0.0
+    obs = observation or _contextualize_observation(
+        chunks=chunks,
+        failed_chunk_indices=failed_chunk_indices,
+        config=config,
+    )
 
+    total = int(obs.get("total_chunks") or 0)
+    succeeded_count = int(obs.get("succeeded_chunks") or 0)
+    failed_count = int(obs.get("failed_chunks") or 0)
+    preambles_created = int(obs.get("preambles_created") or 0)
+    empty_preambles_count = int(obs.get("empty_preambles_count") or 0)
+    has_preambles = bool(obs.get("has_preambles"))
+    error_ratio = float(obs.get("error_ratio") or 0.0)
+    normalized_failed_indices = list(obs.get("failed_chunk_indices") or [])
+
+    contextualize_metrics = (
+        dict(obs["contextualize_metrics"])
+        if isinstance(obs.get("contextualize_metrics"), dict)
+        else {}
+    )
+
+    # Bewertungs-Metriken inkl. contextualize_metrics ohne doppelte step_metrics-Kopie
     metrics: Dict[str, Any] = {
         "total_chunks": total,
         "succeeded_chunks": succeeded_count,
         "failed_chunks": failed_count,
-        "error_ratio": round(error_ratio, 4),
+        "preambles_created": preambles_created,
+        "empty_preambles_count": empty_preambles_count,
+        "has_preambles": has_preambles,
+        "error_ratio": error_ratio,
         "document_window_chars": config.document_window_chars,
         "no_think": config.no_think,
+        "contextualize_metrics": contextualize_metrics,
     }
     issues: List[DiagnosticIssue] = []
 
@@ -92,7 +167,9 @@ def evaluate_contextualize_result(
                 ),
                 retryable=True,
                 details={
-                    "failed_chunk_indices": failed_chunk_indices,
+                    "reasons": ["contextualize_chunk_failures"],
+                    "failed_chunk_indices": normalized_failed_indices,
+                    "preambles_created": preambles_created,
                     "max_error_ratio": config.max_error_ratio,
                 },
             )
@@ -150,24 +227,28 @@ def collect_contextualize_data(
     chunk_overrides: Dict[str, Dict[str, Any]] = {}
     for idx, chunk in enumerate(chunks):
         preamble = (chunk.meta or {}).get("context_preamble")
-        if preamble:
-            chunk_overrides[str(idx)] = {"context_preamble": preamble}
+        if preamble and str(preamble).strip():
+            chunk_overrides[str(idx)] = {"context_preamble": str(preamble).strip()}
+
+    preambles_created = len(chunk_overrides)
+    has_preambles = preambles_created > 0
 
     qdrant_doc_payload: Dict[str, Any] = {
         "contextualize_outcome": evaluation.outcome.value,
         "contextualize_reason_code": evaluation.reason_code,
-        "contextualize_has_preambles": len(chunk_overrides) > 0,
+        "contextualize_has_preambles": has_preambles,
     }
 
-    # run_id, source_path und original_path liegen zentral auf PipelineTrace
+    # Verdichtete Kurzfassung für Trace/Ledger ohne Vollkopie von contextualize_metrics
     summary_data: Dict[str, Any] = {
-        "total_chunks": len(chunks),
-        "preambles_created": len(chunk_overrides),
-        "failed_chunks": len(failed_chunk_indices),
         "outcome": evaluation.outcome.value,
         "reason_code": evaluation.reason_code,
         "continue_pipeline": evaluation.continue_pipeline,
         "issue_count": len(evaluation.issues),
+        "total_chunks": len(chunks),
+        "preambles_created": preambles_created,
+        "has_preambles": has_preambles,
+        "failed_chunks": len(failed_chunk_indices),
     }
 
     return CollectedStepArtifacts(
@@ -198,7 +279,12 @@ def _build_skipped_contextualize_doc(
         continue_pipeline=continue_pipeline,
         outcome=StepOutcome.SKIPPED,
         reason_code=reason_code,
-        metrics={"total_chunks": len(chunked_doc.chunks), "failed_chunks": 0},
+        metrics={
+            "total_chunks": len(chunked_doc.chunks),
+            "preambles_created": 0,
+            "has_preambles": False,
+            "failed_chunks": 0,
+        },
         issues=[],
     )
     artifacts = collect_fn(
@@ -326,9 +412,16 @@ async def run_contextualize_step(
     processed_chunks = list(await asyncio.gather(*tasks))
     failed_indices.sort()
 
+    observation = _contextualize_observation(
+        chunks=processed_chunks,
+        failed_chunk_indices=failed_indices,
+        config=config,
+    )
+
     evaluation = evaluate_fn(
         chunks=processed_chunks,
         failed_chunk_indices=failed_indices,
+        observation=observation,
         config=config,
     )
     artifacts = collect_fn(
@@ -346,7 +439,7 @@ async def run_contextualize_step(
         started_at=started_at,
         finished_at=finished_at,
         duration_ms=(finished_at - started_at).total_seconds() * 1000.0,
-        evaluation=evaluation, 
+        evaluation=evaluation,
     )
     trace.record_step(record, artifacts)
 

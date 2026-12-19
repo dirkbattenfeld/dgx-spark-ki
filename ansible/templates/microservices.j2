@@ -38,6 +38,8 @@ services:
           tables_path: "tables_path"
           log_path: "log_path"
           status: "status"
+          confidence: "confidence"
+          extract_metrics: "extract_metrics"
           markdown: "markdown"
           meta_processed:
             pages: "meta_processed.pages"
@@ -75,10 +77,13 @@ services:
         output_mapping:
           parents: "parents"
           children: "children"
+          chunk_metrics: "chunk_metrics"
+          chunks_path: "chunks_path"
           metadata:
             total_parents: "metadata.total_parents"
             total_children: "metadata.total_children"
             tokenizer: "metadata.tokenizer"
+            chunk_metrics: "metadata.chunk_metrics"
 
   rag_pipeline_service:
     host: "{{ rag_pipeline_service_ip }}"

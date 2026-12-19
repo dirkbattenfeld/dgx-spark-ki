@@ -75,6 +75,8 @@ def run_normalized_chunking(request: ChunkRequest) -> dict[str, Any]:
     response_payload = {
         "parents": output_parents,
         "children": output_children,
+        "chunk_metrics": chunk_metrics,
+        "chunks_path": chunks_output_path,
         "metadata": {
             "total_parents": len(output_parents),
             "total_children": len(output_children),

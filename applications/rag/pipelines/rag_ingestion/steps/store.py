@@ -24,7 +24,7 @@ from rag.pipelines.rag_ingestion.contracts import (
     StepOutcome,
     utc_now,
 )
-from rag.pipelines.rag_ingestion.steps.embed_models import EmbeddedChunk, EmbedOutput
+from rag.pipelines.rag_ingestion.steps.embed_models import EmbedOutput
 from rag.pipelines.rag_ingestion.steps.store_models import IngestionResult, StoreConfig
 
 logger = logging.getLogger(__name__)
@@ -177,6 +177,47 @@ def _build_qdrant_points(
     return parent_points, child_points
 
 
+def _store_observation(
+    *,
+    chunks_total: int,
+    chunks_stored: int,
+    parent_chunks_total: int,
+    parent_chunks_stored: int,
+    config: StoreConfig,
+) -> Dict[str, Any]:
+    """
+    Normalisiert das Ergebnis des Qdrant-Speicherlaufs in:
+    - Basis-/Ankerfelder für Bewertung und Gate-Entscheidung
+    - ein kanonisches `store_metrics`-Dict
+    """
+    all_children_stored = chunks_stored >= chunks_total
+    all_parents_stored = parent_chunks_stored >= parent_chunks_total
+    has_stored_anything = (chunks_stored + parent_chunks_stored) > 0
+
+    store_metrics: Dict[str, Any] = {
+        "collection_name": config.collection_name,
+        "chunks_total": chunks_total,
+        "chunks_stored": chunks_stored,
+        "parent_chunks_total": parent_chunks_total,
+        "parent_chunks_stored": parent_chunks_stored,
+        "all_children_stored": all_children_stored,
+        "all_parents_stored": all_parents_stored,
+        "has_stored_anything": has_stored_anything,
+    }
+
+    return {
+        "collection_name": config.collection_name,
+        "chunks_total": chunks_total,
+        "chunks_stored": chunks_stored,
+        "parent_chunks_total": parent_chunks_total,
+        "parent_chunks_stored": parent_chunks_stored,
+        "all_children_stored": all_children_stored,
+        "all_parents_stored": all_parents_stored,
+        "has_stored_anything": has_stored_anything,
+        "store_metrics": store_metrics,
+    }
+
+
 # ---------------------------------------------------------------------------
 # TEIL 1: EVALUATION
 # Wertet Child-/Parent-Schreibzahlen, Fehler und Config-Flags aus.
@@ -187,20 +228,50 @@ def evaluate_store_result(
     chunks_stored: int,
     parent_chunks_total: int,
     parent_chunks_stored: int,
+    observation: Optional[Dict[str, Any]] = None,
     config: StoreConfig,
     action_error: Optional[Exception] = None,
 ) -> StepEvaluation:
+    obs = observation or _store_observation(
+        chunks_total=chunks_total,
+        chunks_stored=chunks_stored,
+        parent_chunks_total=parent_chunks_total,
+        parent_chunks_stored=parent_chunks_stored,
+        config=config,
+    )
+
+    c_total = int(obs.get("chunks_total") or 0)
+    c_stored = int(obs.get("chunks_stored") or 0)
+    p_total = int(obs.get("parent_chunks_total") or 0)
+    p_stored = int(obs.get("parent_chunks_stored") or 0)
+    all_children_stored = bool(obs.get("all_children_stored", c_stored >= c_total))
+    all_parents_stored = bool(obs.get("all_parents_stored", p_stored >= p_total))
+    has_stored_anything = bool(obs.get("has_stored_anything", (c_stored + p_stored) > 0))
+    store_metrics = (
+        dict(obs["store_metrics"])
+        if isinstance(obs.get("store_metrics"), dict)
+        else {}
+    )
+
+    # Bewertungs-Metriken inkl. store_metrics ohne doppelte step_metrics-Kopie
     metrics: Dict[str, Any] = {
         "collection_name": config.collection_name,
-        "chunks_total": chunks_total,
-        "chunks_stored": chunks_stored,
-        "parent_chunks_total": parent_chunks_total,
-        "parent_chunks_stored": parent_chunks_stored,
+        "chunks_total": c_total,
+        "chunks_stored": c_stored,
+        "parent_chunks_total": p_total,
+        "parent_chunks_stored": p_stored,
+        "all_children_stored": all_children_stored,
+        "all_parents_stored": all_parents_stored,
+        "has_stored_anything": has_stored_anything,
+        "store_metrics": store_metrics,
     }
     issues: List[DiagnosticIssue] = []
 
     if action_error is not None:
         is_validation_error = isinstance(action_error, ValueError)
+        reason_code = (
+            "store_validation_error" if is_validation_error else "store_exception"
+        )
         issues.append(
             DiagnosticIssue(
                 code="STORE_VALIDATION_ERROR" if is_validation_error else "STORE_QDRANT_ERROR",
@@ -209,10 +280,11 @@ def evaluate_store_result(
                 message=f"Fehler beim Schreiben nach Qdrant: {action_error}",
                 retryable=not is_validation_error,
                 details={
+                    "reasons": [reason_code],
                     "exception_type": type(action_error).__name__,
                     "collection_name": config.collection_name,
-                    "chunks_stored": chunks_stored,
-                    "parent_chunks_stored": parent_chunks_stored,
+                    "chunks_stored": c_stored,
+                    "parent_chunks_stored": p_stored,
                 },
             )
         )
@@ -222,12 +294,12 @@ def evaluate_store_result(
             step_name=STEP_NAME,
             continue_pipeline=continue_pipeline,
             outcome=outcome,
-            reason_code="store_validation_error" if is_validation_error else "store_exception",
+            reason_code=reason_code,
             metrics=metrics,
             issues=issues,
         )
 
-    if chunks_stored < chunks_total or parent_chunks_stored < parent_chunks_total:
+    if not all_children_stored or not all_parents_stored:
         issues.append(
             DiagnosticIssue(
                 code="STORE_INCOMPLETE_UPSERT",
@@ -235,10 +307,20 @@ def evaluate_store_result(
                 step=STEP_NAME,
                 message=(
                     f"Unvollständiges Speichern in '{config.collection_name}': "
-                    f"Childs {chunks_stored}/{chunks_total}, Parents {parent_chunks_stored}/{parent_chunks_total}."
+                    f"Childs {c_stored}/{c_total}, Parents {p_stored}/{p_total}."
                 ),
                 retryable=True,
-                details=dict(metrics),
+                details={
+                    "reasons": ["store_incomplete_upsert"],
+                    "collection_name": config.collection_name,
+                    "chunks_total": c_total,
+                    "chunks_stored": c_stored,
+                    "parent_chunks_total": p_total,
+                    "parent_chunks_stored": p_stored,
+                    "all_children_stored": all_children_stored,
+                    "all_parents_stored": all_parents_stored,
+                    "has_stored_anything": has_stored_anything,
+                },
             )
         )
         continue_pipeline = bool(config.continue_on_error)
@@ -273,26 +355,34 @@ def collect_store_data(
     parent_chunks_stored: int,
     evaluation: StepEvaluation,
 ) -> CollectedStepArtifacts:
+    chunks_total = len(embed_output.embedded_chunks)
+    parent_chunks_total = len(embed_output.parent_chunks)
+    has_stored_anything = bool(
+        evaluation.metrics.get("has_stored_anything", (chunks_stored + parent_chunks_stored) > 0)
+    )
+
     # Nur der eigene Step-Beitrag; das Gesamtdokument-Payload wird aus collected_by_step verdichtet
     qdrant_doc_payload: Dict[str, Any] = {
         "store_collection": config.collection_name,
         "store_chunks_stored": chunks_stored,
         "store_parent_chunks_stored": parent_chunks_stored,
+        "store_has_stored_anything": has_stored_anything,
         "store_outcome": evaluation.outcome.value,
         "store_reason_code": evaluation.reason_code,
     }
 
-    # run_id, source_path und original_path liegen zentral auf PipelineTrace / IngestionResult
+    # Verdichtete Kurzfassung für Trace/Ledger ohne Vollkopie von store_metrics
     summary_data: Dict[str, Any] = {
-        "collection_name": config.collection_name,
-        "chunks_total": len(embed_output.embedded_chunks),
-        "chunks_stored": chunks_stored,
-        "parent_chunks_total": len(embed_output.parent_chunks),
-        "parent_chunks_stored": parent_chunks_stored,
         "outcome": evaluation.outcome.value,
         "reason_code": evaluation.reason_code,
         "continue_pipeline": evaluation.continue_pipeline,
         "issue_count": len(evaluation.issues),
+        "collection_name": config.collection_name,
+        "chunks_total": chunks_total,
+        "chunks_stored": chunks_stored,
+        "parent_chunks_total": parent_chunks_total,
+        "parent_chunks_stored": parent_chunks_stored,
+        "has_stored_anything": has_stored_anything,
     }
 
     return CollectedStepArtifacts(
@@ -387,6 +477,7 @@ def _finalize_skipped_store(
             "chunks_stored": 0,
             "parent_chunks_total": len(embed_output.parent_chunks),
             "parent_chunks_stored": 0,
+            "has_stored_anything": False,
         },
         issues=issues,
     )
@@ -544,11 +635,23 @@ async def run_store_step(
         errors.append(err_detail)
         logger.error(err_detail)
 
-    evaluation = evaluate_fn(
-        chunks_total=len(embed_output.embedded_chunks),
+    chunks_total = len(embed_output.embedded_chunks)
+    parent_chunks_total = len(embed_output.parent_chunks)
+
+    observation = _store_observation(
+        chunks_total=chunks_total,
         chunks_stored=child_chunks_stored,
-        parent_chunks_total=len(embed_output.parent_chunks),
+        parent_chunks_total=parent_chunks_total,
         parent_chunks_stored=parent_chunks_stored,
+        config=config,
+    )
+
+    evaluation = evaluate_fn(
+        chunks_total=chunks_total,
+        chunks_stored=child_chunks_stored,
+        parent_chunks_total=parent_chunks_total,
+        parent_chunks_stored=parent_chunks_stored,
+        observation=observation,
         config=config,
         action_error=action_error,
     )
@@ -569,7 +672,7 @@ async def run_store_step(
         started_at=started_at,
         finished_at=finished_at,
         duration_ms=(finished_at - started_at).total_seconds() * 1000.0,
-        evaluation=evaluation,   
+        evaluation=evaluation,
     )
     trace.record_step(record, artifacts)
 
