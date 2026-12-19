@@ -2,7 +2,7 @@
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Any, Dict, Optional
 from uuid import UUID, uuid4
 
 from sqlalchemy import and_, delete, select, tuple_
@@ -231,6 +231,46 @@ class IngestionRepository:
         await self.session.flush()
         return self._to_ingestion_job(job)
 
+    
+    @staticmethod
+    def _build_observability_preview(
+        ingestion_result: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Extrahiert eine kompakte Vorschau der Metriken für Mock-Logging und spätere Persistenz."""
+        if not isinstance(ingestion_result, dict):
+            return {}
+
+        results = ingestion_result.get("results") or []
+        doc = results[0] if results and isinstance(results[0], dict) else {}
+        steps = doc.get("steps") or []
+
+        steps_by_name: Dict[str, Dict[str, Any]] = {}
+        for step in steps:
+            if isinstance(step, dict) and step.get("step_name"):
+                steps_by_name[str(step["step_name"])] = step
+
+        extract_metrics = (steps_by_name.get("extract") or {}).get("metrics") or {}
+        chunk_metrics = (steps_by_name.get("chunk") or {}).get("metrics") or {}
+        contextualize_metrics = (steps_by_name.get("contextualize") or {}).get("metrics") or {}
+        embed_metrics = (steps_by_name.get("embed") or {}).get("metrics") or {}
+        store_metrics = (steps_by_name.get("store") or {}).get("metrics") or {}
+
+        return {
+            "pipeline_status": ingestion_result.get("status"),
+            "doc_status": doc.get("status"),
+            "collection_name": doc.get("collection_name"),
+            "counts": doc.get("counts") or {},
+            "control": doc.get("control") or {},
+            "extract_metrics": extract_metrics.get("extract_metrics") or extract_metrics,
+            "chunk_metrics": chunk_metrics.get("chunk_metrics") or chunk_metrics,
+            "contextualize_metrics": (
+                contextualize_metrics.get("contextualize_metrics") or contextualize_metrics
+            ),
+            "embed_metrics": embed_metrics.get("embed_metrics") or embed_metrics,
+            "store_metrics": store_metrics.get("store_metrics") or store_metrics,
+        }
+            
+
     async def apply_job_and_ledger_mutation(
         self,
         job_id: UUID,
@@ -239,6 +279,7 @@ class IngestionRepository:
         error_message: Optional[str],
         ledger_mutation: Optional[LedgerFieldDelta],
         error_code: Optional[str] = None,
+        ingestion_result: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Wendet Worker-Statusänderung und optionales Ledger-Delta rein mechanisch an."""
         job = await self.session.get(IngestionJobModel, job_id)
@@ -305,6 +346,17 @@ class IngestionRepository:
                         asset.last_success_mtime = ledger_mutation.last_success_mtime
                     if ledger_mutation.last_error is not None:
                         asset.last_error = ledger_mutation.last_error
+                        
+            if ledger_mutation.apply_pipeline_observability:  # [NEU: Signal-Prüfung & Mock-Log]
+                preview = self._build_observability_preview(ingestion_result)
+                # [NEU: Mock — später durch echtes Schreiben auf AssetRecordModel ersetzen]
+                logger.info(
+                    "🧪 [Ledger Observability Mock] Würde für Asset (%s, %s, %s) Metriken persistieren: %s",
+                    ledger_mutation.tenant_id,
+                    ledger_mutation.project_id,
+                    ledger_mutation.asset_path,
+                    preview,
+                )
 
         await self.session.flush()
 

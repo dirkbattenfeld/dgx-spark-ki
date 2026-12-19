@@ -128,6 +128,7 @@ class JobWorkerService:
                     increment_retry=ctx.increment_retry,
                     error_message=getattr(ctx, "error_message", None),
                     ledger_mutation=getattr(ctx, "ledger_mutation", None),
+                    ingestion_result=getattr(ctx, "ingestion_result", None),
                 )
 
             processed += 1

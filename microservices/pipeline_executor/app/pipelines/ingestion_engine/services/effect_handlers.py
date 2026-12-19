@@ -209,6 +209,7 @@ async def create_job_payload(context: JobContext, **kwargs: Any) -> None:
         result = await RagIngestionSingleWrapper().execute(
             incoming_payload=payload, overrides=overrides
         )
+        context.ingestion_result = result
         
         # DEBUG (bei Bedarf aktivieren, wenn Nutzdaten/Bäume inspiziert werden sollen)
         from observability.helper import format_dict_tree

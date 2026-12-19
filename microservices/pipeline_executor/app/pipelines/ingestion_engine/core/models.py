@@ -153,6 +153,9 @@ class LedgerFieldDelta(BaseModel):
     last_success_hash: Optional[str] = None
     last_success_mtime: Optional[datetime] = None
     last_error: Optional[str] = None
+    
+    # Explizites Signal: Pipeline-Metriken aus dem Lauf in das Ledger übernehmen
+    apply_pipeline_observability: bool = False
 
 
 class JobFieldDelta(BaseModel):
@@ -222,3 +225,4 @@ class JobContext(BaseModel):
     increment_retry: bool = False
     
     ledger_mutation: Optional[LedgerFieldDelta] = None
+    ingestion_result: Optional[Dict[str, Any]] = None

@@ -363,6 +363,7 @@ WORKER_STAGE_2_RULES = [
                 status=AssetStatus.SYNCED,
                 last_success_hash=ctx.job.target_hash,
                 last_success_mtime=ctx.job.target_mtime,
+                apply_pipeline_observability=True,
             ),
         },
     ),
