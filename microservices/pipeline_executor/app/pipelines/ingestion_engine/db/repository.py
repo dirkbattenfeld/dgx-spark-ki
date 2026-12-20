@@ -231,14 +231,39 @@ class IngestionRepository:
         await self.session.flush()
         return self._to_ingestion_job(job)
 
-    
-    @staticmethod
-    def _build_observability_preview(
+    # Liste der expliziten Ledger Spalten in der AssetDB
+    _OBSERVABILITY_COLUMNS: tuple[str, ...] = (  
+        "target_collection",
+        "last_run_id",
+        "runner_run_id",
+        "last_pipeline_status",
+        "last_doc_status",
+        "last_stopped_by_step",
+        "last_stop_reason_code",
+        "last_has_errors",
+        "chunks_total",
+        "chunks_stored",
+        "parent_chunks_total",
+        "parent_chunks_stored",
+        "page_count",
+        "extract_confidence",
+        "extract_mean_score",
+        "extract_mean_grade",
+        "chunk_plausibility_avg",
+        "chunk_low_quality_ratio",
+    )
+     
+    # Extrahiert die observability Daten aus dem ingestion_result und bereitet die Dict vor 
+    # für die expliziten Spalten und das jsonB    
+    @classmethod
+    def _extract_ledger_observability(  
+        cls,
         ingestion_result: Optional[Dict[str, Any]],
-    ) -> Dict[str, Any]:
-        """Extrahiert eine kompakte Vorschau der Metriken für Mock-Logging und spätere Persistenz."""
+    ) -> tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
+        """Extrahiert explizite Basis-Spalten (inkl. None) und den JSONB-Snapshot aus dem Pipeline-Ergebnis."""
         if not isinstance(ingestion_result, dict):
-            return {}
+            columns = {col: None for col in cls._OBSERVABILITY_COLUMNS}
+            return columns, None
 
         results = ingestion_result.get("results") or []
         doc = results[0] if results and isinstance(results[0], dict) else {}
@@ -249,26 +274,92 @@ class IngestionRepository:
             if isinstance(step, dict) and step.get("step_name"):
                 steps_by_name[str(step["step_name"])] = step
 
-        extract_metrics = (steps_by_name.get("extract") or {}).get("metrics") or {}
-        chunk_metrics = (steps_by_name.get("chunk") or {}).get("metrics") or {}
-        contextualize_metrics = (steps_by_name.get("contextualize") or {}).get("metrics") or {}
-        embed_metrics = (steps_by_name.get("embed") or {}).get("metrics") or {}
-        store_metrics = (steps_by_name.get("store") or {}).get("metrics") or {}
+        control = doc.get("control") if isinstance(doc.get("control"), dict) else {}
+        counts = doc.get("counts") if isinstance(doc.get("counts"), dict) else {}
 
-        return {
+        extract_step_metrics = (steps_by_name.get("extract") or {}).get("metrics")
+        extract_step_metrics = extract_step_metrics if isinstance(extract_step_metrics, dict) else {}
+        extract_nested = extract_step_metrics.get("extract_metrics")
+        extract_nested = extract_nested if isinstance(extract_nested, dict) else extract_step_metrics
+
+        chunk_step_metrics = (steps_by_name.get("chunk") or {}).get("metrics")
+        chunk_step_metrics = chunk_step_metrics if isinstance(chunk_step_metrics, dict) else {}
+        chunk_nested = chunk_step_metrics.get("chunk_metrics")
+        chunk_nested = chunk_nested if isinstance(chunk_nested, dict) else chunk_step_metrics
+
+        contextualize_step_metrics = (steps_by_name.get("contextualize") or {}).get("metrics")
+        contextualize_step_metrics = (
+            contextualize_step_metrics if isinstance(contextualize_step_metrics, dict) else {}
+        )
+        contextualize_nested = contextualize_step_metrics.get("contextualize_metrics")
+        contextualize_nested = (
+            contextualize_nested
+            if isinstance(contextualize_nested, dict)
+            else contextualize_step_metrics
+        )
+
+        embed_step_metrics = (steps_by_name.get("embed") or {}).get("metrics")
+        embed_step_metrics = embed_step_metrics if isinstance(embed_step_metrics, dict) else {}
+        embed_nested = embed_step_metrics.get("embed_metrics")
+        embed_nested = embed_nested if isinstance(embed_nested, dict) else embed_step_metrics
+
+        store_step_metrics = (steps_by_name.get("store") or {}).get("metrics")
+        store_step_metrics = store_step_metrics if isinstance(store_step_metrics, dict) else {}
+        store_nested = store_step_metrics.get("store_metrics")
+        store_nested = store_nested if isinstance(store_nested, dict) else store_step_metrics
+
+        columns: Dict[str, Any] = {  # [NEU: explizite Basis-Spalten, fehlende Werte bleiben None]
+            "target_collection": doc.get("collection_name"),
+            "last_run_id": doc.get("run_id"),
+            "runner_run_id": doc.get("runner_run_id"),
+            "last_pipeline_status": ingestion_result.get("status"),
+            "last_doc_status": doc.get("status"),
+            "last_stopped_by_step": control.get("stopped_by_step"),
+            "last_stop_reason_code": control.get("stop_reason_code"),
+            "last_has_errors": control.get("has_errors"),
+            "chunks_total": counts.get("chunks_total"),
+            "chunks_stored": counts.get("chunks_stored"),
+            "parent_chunks_total": counts.get("parent_chunks_total"),
+            "parent_chunks_stored": counts.get("parent_chunks_stored"),
+            "page_count": extract_nested.get("page_count"),
+            "extract_confidence": extract_step_metrics.get("confidence"),
+            "extract_mean_score": extract_nested.get("mean_score"),
+            "extract_mean_grade": extract_nested.get("mean_grade"),
+            "chunk_plausibility_avg": chunk_nested.get("child_plausibility_avg"),
+            "chunk_low_quality_ratio": chunk_nested.get("low_quality_children_ratio"),
+        }
+
+        observability_metrics: Dict[str, Any] = {  # [NEU: JSONB-Snapshot inkl. None-Werte & neuer Sammel-Keys]
             "pipeline_status": ingestion_result.get("status"),
             "doc_status": doc.get("status"),
             "collection_name": doc.get("collection_name"),
-            "counts": doc.get("counts") or {},
-            "control": doc.get("control") or {},
-            "extract_metrics": extract_metrics.get("extract_metrics") or extract_metrics,
-            "chunk_metrics": chunk_metrics.get("chunk_metrics") or chunk_metrics,
-            "contextualize_metrics": (
-                contextualize_metrics.get("contextualize_metrics") or contextualize_metrics
-            ),
-            "embed_metrics": embed_metrics.get("embed_metrics") or embed_metrics,
-            "store_metrics": store_metrics.get("store_metrics") or store_metrics,
+            "run_id": doc.get("run_id"),
+            "runner_run_id": doc.get("runner_run_id"),
+            "stage_statuses": doc.get("stage_statuses") or {},
+            "control": control,
+            "counts": counts,
+            "extract_metrics": extract_nested,
+            "chunk_metrics": chunk_nested,
+            "contextualize_metrics": contextualize_nested,
+            "embed_metrics": embed_nested,
+            "store_metrics": store_nested,
         }
+
+        return columns, observability_metrics
+
+
+    # gemeinsamer Helper für insert & update_strict
+    @classmethod
+    def _apply_observability_to_orm_asset(  
+        cls,
+        orm_asset: AssetRecordModel,
+        columns: Dict[str, Any],
+        observability_metrics: Optional[Dict[str, Any]],
+    ) -> None:
+        """Schreibt die extrahierten Basis-Spalten (inkl. None) und den JSONB-Block auf das ORM-Objekt."""
+        for col_name in cls._OBSERVABILITY_COLUMNS:
+            setattr(orm_asset, col_name, columns.get(col_name))
+        orm_asset.observability_metrics = observability_metrics
             
 
     async def apply_job_and_ledger_mutation(
@@ -309,6 +400,11 @@ class IngestionRepository:
                 ledger_mutation.asset_path,
             )
 
+            obs_columns: Optional[Dict[str, Any]] = None  
+            obs_metrics: Optional[Dict[str, Any]] = None  
+            if ledger_mutation.apply_pipeline_observability:  
+                obs_columns, obs_metrics = self._extract_ledger_observability(ingestion_result)
+            
             match ledger_mutation.delta_operation:
                 case "insert":
                     if asset:
@@ -324,10 +420,14 @@ class IngestionRepository:
                         status=ledger_mutation.status or AssetStatus.PENDING,
                         last_error=ledger_mutation.last_error,
                     )
+                    if ledger_mutation.apply_pipeline_observability and obs_columns is not None: 
+                        self._apply_observability_to_orm_asset(new_asset, obs_columns, obs_metrics)
                     self.session.add(new_asset)
+                    
                 case "delete":
                     if asset:
                         await self.session.delete(asset)
+                
                 case "update_strict":
                     if not asset:
                         key = (
@@ -346,19 +446,22 @@ class IngestionRepository:
                         asset.last_success_mtime = ledger_mutation.last_success_mtime
                     if ledger_mutation.last_error is not None:
                         asset.last_error = ledger_mutation.last_error
-                        
-            if ledger_mutation.apply_pipeline_observability:  # [NEU: Signal-Prüfung & Mock-Log]
-                preview = self._build_observability_preview(ingestion_result)
-                # [NEU: Mock — später durch echtes Schreiben auf AssetRecordModel ersetzen]
+                    if ledger_mutation.apply_pipeline_observability and obs_columns is not None:  
+                        self._apply_observability_to_orm_asset(asset, obs_columns, obs_metrics)
+            
+            if ledger_mutation.apply_pipeline_observability:  
                 logger.info(
-                    "🧪 [Ledger Observability Mock] Würde für Asset (%s, %s, %s) Metriken persistieren: %s",
+                    "📊 [Ledger Observability] Persistiert für Asset (%s, %s, %s) [doc_status=%s, chunks=%s/%s].",
                     ledger_mutation.tenant_id,
                     ledger_mutation.project_id,
                     ledger_mutation.asset_path,
-                    preview,
-                )
+                    obs_columns.get("last_doc_status") if obs_columns else None,
+                    obs_columns.get("chunks_stored") if obs_columns else None,
+                    obs_columns.get("chunks_total") if obs_columns else None,
+                )            
 
         await self.session.flush()
+
 
     async def reconciler_startup_housekeeping(
         self,
@@ -396,6 +499,7 @@ class IngestionRepository:
             "pruned_success_jobs": success_res.rowcount or 0,
             "pruned_dead_letter_jobs": dl_res.rowcount or 0,
         }
+
 
     async def worker_resume_housekeeping(self, max_retries: int = 3) -> dict[str, int]:
         """Reiht nach einem Crash im RUNNING-Zustand verbliebene Jobs neutral wieder ein."""
