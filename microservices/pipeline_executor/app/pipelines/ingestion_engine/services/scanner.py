@@ -4,6 +4,7 @@ import logging
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import List
+from urllib.parse import urlparse
 
 from pipelines.ingestion_engine.core.models import (
     FileSnapshot,
@@ -49,7 +50,7 @@ class StorageSnapshotScanner:
             for file_url in file_urls:
                 try:
                     # 1. Endungsprüfung gegen globale Regeln
-                    if not self._is_allowed(file_url):
+                    if self._is_excluded(file_url, target) or not self._is_allowed(file_url):
                         continue
 
                     # 2. Metadaten via fsspec abfragen (funktioniert für s3 und file gleichermaßen)
@@ -83,8 +84,32 @@ class StorageSnapshotScanner:
         logger.info(f"✨ Snapshot-Scan abgeschlossen. {len(snapshots)} gültige Dateien im Speicher erfasst.")
         return snapshots
 
+    @staticmethod
+    def _extract_filename(file_url: str) -> str:
+        parsed = urlparse(file_url)
+        raw_path = parsed.path if parsed.scheme else file_url
+        return Path(raw_path).name
+
+    def _is_excluded(self, file_url: str, target: PathRuleConfig) -> bool:
+        filename = self._extract_filename(file_url)
+
+        if any(filename.startswith(prefix) for prefix in target.exclude_prefixes):
+            return True
+
+        ext = Path(filename).suffix.lower()
+        excluded_exts = {e.lower() if e.startswith(".") else f".{e.lower()}" for e in target.exclude_extensions}
+        if ext in excluded_exts:
+            return True
+
+        clean_path = Path(file_url.replace("file://", "").replace("s3://", ""))
+        
+        return bool(any(clean_path == excl or excl in clean_path.parents for excl in target.exclude_paths))
+    
     def _is_allowed(self, file_url: str) -> bool:
         """Prüft die URL gegen die global erlaubten Dateiendungen."""
-        ext = Path(file_url).suffix.lower()
-        return ext in self.config.global_allowed_extensions
-    
+        allowed_exts = {
+            e.lower() if e.startswith(".") else f".{e.lower()}"
+            for e in self.config.global_allowed_extensions
+        }
+        ext = Path(self._extract_filename(file_url)).suffix.lower()
+        return ext in allowed_exts

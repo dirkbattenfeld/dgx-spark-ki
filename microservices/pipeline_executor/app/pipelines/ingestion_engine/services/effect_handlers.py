@@ -203,7 +203,7 @@ async def create_job_payload(context: JobContext, **kwargs: Any) -> None:
                    "original_path": str(job.original_path)
                    }
         overrides = {
-            "Contextualize": {"enabled": True},
+            "Contextualize": {"enabled": False},     # config/pydantic_settings
             "StoreQdrant": {"collection_name": job.target_collection}
             }
         result = await RagIngestionSingleWrapper().execute(

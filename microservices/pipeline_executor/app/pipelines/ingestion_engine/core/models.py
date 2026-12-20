@@ -57,9 +57,18 @@ class JobCommand(str, Enum):
 # --- CONFIG MODELL ---
 class PathRuleConfig(BaseModel):
     path: Path
-    exclude_paths: List[Path] = Field(default_factory=list, description="Vollständige Pfade oder Unterpfade die ignoriert werden")
-    exclude_extensions: List[str] = Field(default_factory=list, description="Pfadspezifische Dateiendungen zum Ausschließen")
-
+    exclude_paths: List[Path] = Field(
+        default_factory=list,
+        description="Vollständige Pfade oder Unterpfade die ignoriert werden"
+    )
+    exclude_extensions: List[str] = Field(
+        default_factory=list,
+        description="Pfadspezifische Dateiendungen zum Ausschließen"
+    )
+    exclude_prefixes: List[str] = Field(
+        default_factory=lambda: ["._"],
+        description="Dateinamen-Präfixe zum Ausschließen (z. B. '._' für macOS AppleDouble)",
+    )
     @field_validator("path", "exclude_paths", mode="before")
     @classmethod
     def ensure_path(cls, v):
