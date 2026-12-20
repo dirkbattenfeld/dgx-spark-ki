@@ -34,27 +34,51 @@ MAX_WORKERS = int(os.environ.get("ARCHIVE_MAX_WORKERS", "4"))
 #   "hf_hub"   -> direkt von Hugging Face herunterladen
 MODELS: list[dict[str, Any]] = [
     {
-        "repo_id": "nvidia/Gemma-4-31B-IT-NVFP4",
+        "repo_id": "Qwen/Qwen4-35B-A3B-FP8",
         "revision": "main",
-        "folder": "Gemma-4-31B-IT-NVFP4",
+        "folder": "Qwen4-35B-A3B-FP8",
         "source": "hf_hub",
     },
     {
-        "repo_id": "nvidia/Qwen4-35B-A3B-NVFP4",
+        "repo_id": "Qwen/Qwen3.8-27B-FP8",
         "revision": "main",
-        "folder": "Qwen4-35B-A3B-NVFP4",
+        "folder": "Qwen3.8-27B-FP8",
         "source": "hf_hub",
     },
     {
-        "repo_id": "nvidia/Qwen3.8-27B-NVFP4-QAD",
+        "repo_id": "RedHatAI/gemma-4-26B-A4B-it-NVFP4",
         "revision": "main",
-        "folder": "Qwen3.8-27B-NVFP4-QAD",
+        "folder": "gemma-4-26B-A4B-it-NVFP4",
         "source": "hf_hub",
     },
     {
-        "repo_id": "nvidia/Qwen3.8-Flash-Next-NVFP4",
+        "repo_id": "Aleph-Alpha/Bienenelfe-1.1",
         "revision": "main",
-        "folder": "Qwen3.8-Flash-Next-NVFP4",
+        "folder": "Aleph-Alpha/Bienenelfe-1.1",
+        "source": "hf_hub",
+    },
+    {
+        "repo_id": "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4",
+        "revision": "main",
+        "folder": "NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4",
+        "source": "hf_hub",
+    },
+    {
+        "repo_id": "openai/gpt-oss-120b",
+        "revision": "main",
+        "folder": "gpt-oss-120b",
+        "source": "hf_hub",
+    },
+    {
+        "repo_id": "google/gemma-4-E4B-it",
+        "revision": "main",
+        "folder": "gemma-4-E4B-it",
+        "source": "hf_hub",
+    },
+    {
+        "repo_id": "google/gemma-4-E2B-it",
+        "revision": "main",
+        "folder": "gemma-4-E2B-it",
         "source": "hf_hub",
     },
 ]
