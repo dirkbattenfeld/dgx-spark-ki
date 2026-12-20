@@ -18,7 +18,9 @@ logger = logging.getLogger("IngestionTestMain")
 RUN_SCANNER = True
 RUN_RECONCILIATION = True
 RUN_JOB_WORKER = True
-INSPECT_DATABASE = True
+INSPECT_DATABASE = False
+
+MAX_CONCURRENCY = 1   # Anzahl der Worker
 
 TEST_TENANT_ID = "ten1"
 TEST_PROJECT_ID = "pro1"
@@ -121,7 +123,7 @@ async def run_ingestion_engine():
     if RUN_JOB_WORKER:
         logger.info("--- [WORKER] Job Worker Execution (Isolated Transactions) ---")
         worker = JobWorkerService(
-            max_concurrency=1,
+            max_concurrency=MAX_CONCURRENCY,
             shared_env=infra,
         )
         await worker.run_worker_loop()

@@ -103,6 +103,35 @@ class AssetRecord(BaseModel):
     status: AssetStatus = Field(default=AssetStatus.PENDING, description="Aktueller Verarbeitungsstatus des Assets")
     last_error: Optional[str] = Field(None, description="Letzter Stacktrace/Fehler falls fehlgeschlagen")
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc), description="Letztes Update des Records")
+    
+    # Lauf- & Statuskontext
+    target_collection: Optional[str] = Field(None, description="Ziel-Collection in Qdrant")
+    last_run_id: Optional[str] = Field(None, description="Run-ID des letzten Pipeline-Laufs")
+    runner_run_id: Optional[str] = Field(None, description="Runner-Run-ID des letzten Pipeline-Laufs")
+    last_pipeline_status: Optional[str] = Field(None, description="Gesamtstatus des letzten Pipeline-Laufs")
+    last_doc_status: Optional[str] = Field(None, description="Dokumentstatus im letzten Pipeline-Lauf")
+    last_stopped_by_step: Optional[str] = Field(None, description="Step, der den Lauf ggf. gestoppt hat")
+    last_stop_reason_code: Optional[str] = Field(None, description="Stop-/Abbruchgrund aus control")
+    last_has_errors: Optional[bool] = Field(None, description="Fehlerflag aus control.has_errors")
+
+    # Mengen & Vollständigkeit
+    chunks_total: Optional[int] = Field(None, description="Gesamtzahl ermittelter Child-Chunks")
+    chunks_stored: Optional[int] = Field(None, description="Gespeicherte Child-Chunks")
+    parent_chunks_total: Optional[int] = Field(None, description="Gesamtzahl Parent-Chunks")
+    parent_chunks_stored: Optional[int] = Field(None, description="Gespeicherte Parent-Chunks")
+    page_count: Optional[int] = Field(None, description="Anzahl Seiten des Dokuments")
+
+    # Qualität (Extraktion & Chunking)
+    extract_confidence: Optional[float] = Field(None, description="Konfidenzwert der Extraktion")
+    extract_mean_score: Optional[float] = Field(None, description="Durchschnitts-Score der Extraktion")
+    extract_mean_grade: Optional[str] = Field(None, description="Qualitätsstufe der Extraktion (z. B. good/fair/poor)")
+    chunk_plausibility_avg: Optional[float] = Field(None, description="Durchschnittliche Plausibilität der Child-Chunks")
+    chunk_low_quality_ratio: Optional[float] = Field(None, description="Anteil auffälliger/niedrig-plausibler Chunks")
+
+    # Erweiterbarer Detail-Snapshot (inkl. None-Werte)
+    observability_metrics: Optional[Dict[str, Any]] = Field(
+        None, description="Vollständiger Observability-Metrikblock (JSONB)"
+    )
 
 
 # --- JOBLIST (RECONCILIATION RESULT) MODELL ---

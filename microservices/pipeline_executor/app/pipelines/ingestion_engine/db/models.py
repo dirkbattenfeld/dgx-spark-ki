@@ -2,10 +2,13 @@
 
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
+    Float,
     ForeignKeyConstraint,
     Index,
     Integer,
@@ -14,6 +17,7 @@ from sqlalchemy import (
     Text,
 )
 from sqlalchemy import Enum as SQLEnum
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from pipelines.ingestion_engine.core.models import (
@@ -61,13 +65,39 @@ class AssetRecordModel(Base):
         nullable=False,
     )
 
+    # Lauf- & Statuskontext
+    target_collection: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    last_run_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    runner_run_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_pipeline_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    last_doc_status: Mapped[str | None] = mapped_column(String(32), index=True, nullable=True)
+    last_stopped_by_step: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_stop_reason_code: Mapped[str | None] = mapped_column(String(128), index=True, nullable=True)
+    last_has_errors: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+
+    # Mengen & Vollständigkeit
+    chunks_total: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    chunks_stored: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    parent_chunks_total: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    parent_chunks_stored: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    page_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    # Qualität (Extraktion & Chunking)
+    extract_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    extract_mean_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    extract_mean_grade: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    chunk_plausibility_avg: Mapped[float | None] = mapped_column(Float, nullable=True)
+    chunk_low_quality_ratio: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+    # Erweiterbarer Detail-Snapshot (inkl. None-Werte)
+    observability_metrics: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    
     __table_args__ = (
         Index("idx_asset_tenant_project_hash", "tenant_id", "project_id", "last_success_hash"),
     )
 
     def to_path(self) -> Path:
         return Path(self.asset_path)
-
 
 class IngestionJobModel(Base):
     __tablename__ = "ingestion_jobs"
