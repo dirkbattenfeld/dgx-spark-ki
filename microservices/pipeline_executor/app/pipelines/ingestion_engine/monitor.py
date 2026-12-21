@@ -40,7 +40,7 @@ def _build_monitor_frame(
 
     for group_spec in DEFAULT_GROUP_BY:
         lines.append("")
-        lines.append(f"--- Gruppe: {group_spec} ---")
+#        lines.append(f"--- Gruppe: {group_spec} ---")
         lines.append(res.format_group_table(group_spec))
 
     return "\n".join(lines) + "\n"

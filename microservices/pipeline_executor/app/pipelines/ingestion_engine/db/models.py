@@ -67,7 +67,7 @@ class AssetRecordModel(Base):
 
     # Lauf- & Statuskontext
     target_collection: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    last_run_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    last_run_id: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     runner_run_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     last_pipeline_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
     last_doc_status: Mapped[str | None] = mapped_column(String(32), index=True, nullable=True)
