@@ -26,6 +26,7 @@ class AssetStatus(str, Enum):
     PENDING = "pending"
     FAILED = "failed"
     DEAD_LETTER = "dead_letter"
+    # NEU: FILE_UNSUITABLE
 
 class DiffStatus(str, Enum):
     UNCHANGED = "UNCHANGED"
@@ -66,7 +67,7 @@ class PathRuleConfig(BaseModel):
         description="Pfadspezifische Dateiendungen zum Ausschließen"
     )
     exclude_prefixes: List[str] = Field(
-        default_factory=lambda: ["._"],
+        default_factory=lambda: ["._", "~$"],
         description="Dateinamen-Präfixe zum Ausschließen (z. B. '._' für macOS AppleDouble)",
     )
     @field_validator("path", "exclude_paths", mode="before")
@@ -99,7 +100,7 @@ class FileSnapshot(BaseModel):
         return Path(v) if v else v
 
 
-# --- ASSET REGISTRY MODELL (Das persistente Gedächtnis) ---
+# --- ASSET REGISTRY MODELL ---
 class AssetRecord(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -192,8 +193,9 @@ class LedgerFieldDelta(BaseModel):
     last_success_mtime: Optional[datetime] = None
     last_error: Optional[str] = None
     
-    # Explizites Signal: Pipeline-Metriken aus dem Lauf in das Ledger übernehmen
-    apply_pipeline_observability: bool = False
+    # Explizite Signale 
+    apply_pipeline_observability: bool = False # Pipeline-Metriken aus dem Lauf in das Ledger übernehmen
+    clear_last_error: bool = False # Fehler zurücksetzen für Retry
 
 
 class JobFieldDelta(BaseModel):

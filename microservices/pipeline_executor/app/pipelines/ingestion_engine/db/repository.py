@@ -355,12 +355,24 @@ class IngestionRepository:
         orm_asset: AssetRecordModel,
         columns: Dict[str, Any],
         observability_metrics: Optional[Dict[str, Any]],
+        *,
+        overwrite_none: bool = False,
     ) -> None:
-        """Schreibt die extrahierten Basis-Spalten (inkl. None) und den JSONB-Block auf das ORM-Objekt."""
-        for col_name in cls._OBSERVABILITY_COLUMNS:
-            setattr(orm_asset, col_name, columns.get(col_name))
-        orm_asset.observability_metrics = observability_metrics
-            
+        """
+        Schreibt ausschließlich Pipeline-Observability-Spalten und den JSONB-Snapshot
+        auf das ORM-Objekt. Kernfelder des Ledgers werden hier nie berührt.
+        """
+        allowed_cols = set(cls._OBSERVABILITY_COLUMNS)
+        
+        for col_name, value in columns.items():
+            if col_name not in allowed_cols:  
+                continue
+            if value is not None or overwrite_none:  
+                setattr(orm_asset, col_name, value)
+                
+        if observability_metrics is not None:  
+            orm_asset.observability_metrics = observability_metrics
+        
 
     async def apply_job_and_ledger_mutation(
         self,
@@ -402,6 +414,8 @@ class IngestionRepository:
 
             obs_columns: Optional[Dict[str, Any]] = None  
             obs_metrics: Optional[Dict[str, Any]] = None  
+            has_ingestion_payload = isinstance(ingestion_result, dict)
+            
             if ledger_mutation.apply_pipeline_observability:  
                 obs_columns, obs_metrics = self._extract_ledger_observability(ingestion_result)
             
@@ -421,7 +435,12 @@ class IngestionRepository:
                         last_error=ledger_mutation.last_error,
                     )
                     if ledger_mutation.apply_pipeline_observability and obs_columns is not None: 
-                        self._apply_observability_to_orm_asset(new_asset, obs_columns, obs_metrics)
+                        self._apply_observability_to_orm_asset(
+                            new_asset,
+                            obs_columns,
+                            obs_metrics,
+                            overwrite_none=has_ingestion_payload,
+                        )
                     self.session.add(new_asset)
                     
                 case "delete":
@@ -444,10 +463,17 @@ class IngestionRepository:
                         asset.last_success_hash = ledger_mutation.last_success_hash
                     if ledger_mutation.last_success_mtime is not None:
                         asset.last_success_mtime = ledger_mutation.last_success_mtime
-                    if ledger_mutation.last_error is not None:
+                    if getattr(ledger_mutation, "clear_last_error", False):
+                        asset.last_error = None
+                    elif ledger_mutation.last_error is not None:
                         asset.last_error = ledger_mutation.last_error
                     if ledger_mutation.apply_pipeline_observability and obs_columns is not None:  
-                        self._apply_observability_to_orm_asset(asset, obs_columns, obs_metrics)
+                        self._apply_observability_to_orm_asset(
+                            asset,
+                            obs_columns,
+                            obs_metrics,
+                            overwrite_none=has_ingestion_payload,
+                        )
             
             if ledger_mutation.apply_pipeline_observability:  
                 logger.info(
@@ -455,9 +481,9 @@ class IngestionRepository:
                     ledger_mutation.tenant_id,
                     ledger_mutation.project_id,
                     ledger_mutation.asset_path,
-                    obs_columns.get("last_doc_status") if obs_columns else None,
-                    obs_columns.get("chunks_stored") if obs_columns else None,
-                    obs_columns.get("chunks_total") if obs_columns else None,
+                    obs_columns.get("last_doc_status") if obs_columns is not None else None,
+                    obs_columns.get("chunks_stored") if obs_columns is not None else None,
+                    obs_columns.get("chunks_total") if obs_columns is not None else None,
                 )            
 
         await self.session.flush()

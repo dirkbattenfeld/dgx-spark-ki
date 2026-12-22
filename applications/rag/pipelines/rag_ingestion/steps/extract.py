@@ -122,8 +122,12 @@ def evaluate_extract_result(
 
     issues: List[DiagnosticIssue] = []
 
-    # 1. Technischer Fehler beim Aufruf des Microservices
+   # 1. Technischer Fehler beim Aufruf des Microservices
     if action_error is not None:
+        continue_pipeline = bool(config.continue_on_error)
+        metrics["retryable"] = True
+        metrics["non_retryable"] = False
+        metrics["unsuitable_content"] = False
         issues.append(
             DiagnosticIssue(
                 code="EXTRACT_CLIENT_ERROR",
@@ -137,7 +141,6 @@ def evaluate_extract_result(
                 },
             )
         )
-        continue_pipeline = bool(config.continue_on_error)
         return StepEvaluation(
             step_name=STEP_NAME,
             continue_pipeline=continue_pipeline,
@@ -149,6 +152,10 @@ def evaluate_extract_result(
 
     # 2. Komplett leere Antwort
     if not raw_response:
+        continue_pipeline = bool(config.continue_on_error)
+        metrics["retryable"] = True
+        metrics["non_retryable"] = False
+        metrics["unsuitable_content"] = False
         issues.append(
             DiagnosticIssue(
                 code="EXTRACT_EMPTY_RESPONSE",
@@ -159,7 +166,6 @@ def evaluate_extract_result(
                 details={"reasons": ["empty_docling_response"]},
             )
         )
-        continue_pipeline = bool(config.continue_on_error)
         return StepEvaluation(
             step_name=STEP_NAME,
             continue_pipeline=continue_pipeline,
@@ -170,16 +176,34 @@ def evaluate_extract_result(
         )
 
     # 3. Grundlegender Abbruch: Extraktion liefert kein verwertbares Ergebnis
-    no_result_reasons: List[str] = []
     status_norm = str(conversion_status).lower() if conversion_status is not None else ""
-    if status_norm in {"failure", "failed", "error"}:
-        no_result_reasons.append(f"conversion_status={conversion_status}")
+    has_no_markdown_or_tables = (
+        status_norm not in {"failure", "failed", "error"}
+        and not markdown_content.strip()
+        and extracted_tables_count == 0
+    )
+    if has_no_markdown_or_tables:
+        has_usable_content = False
+        metrics["has_usable_content"] = False
+        metrics["no_markdown_or_tables"] = True
+
+    no_result_reasons: List[str] = []
     if not has_usable_content:
         no_result_reasons.append("no_markdown_and_no_tables")
+    if status_norm in {"failure", "failed", "error"}:
+        no_result_reasons.append(f"conversion_status={conversion_status}")
     if conversion_errors_count > 0 and not has_usable_content:
         no_result_reasons.append(f"conversion_errors={conversion_errors_count}")
 
     if no_result_reasons:
+        is_unsuitable_content = has_no_markdown_or_tables and status_norm not in {
+            "failure",
+            "failed",
+            "error",
+        }
+        metrics["retryable"] = False
+        metrics["non_retryable"] = True
+        metrics["unsuitable_content"] = is_unsuitable_content
         issues.append(
             DiagnosticIssue(
                 code="EXTRACT_NO_RESULT",
@@ -196,6 +220,7 @@ def evaluate_extract_result(
                     "extracted_tables_count": extracted_tables_count,
                     "conversion_status": conversion_status,
                     "conversion_errors_count": conversion_errors_count,
+                    "unsuitable_content": is_unsuitable_content,
                 },
             )
         )
@@ -203,7 +228,7 @@ def evaluate_extract_result(
             step_name=STEP_NAME,
             continue_pipeline=False,
             outcome=StepOutcome.FAILED,
-            reason_code=no_result_reasons[0],
+            reason_code="no_markdown_and_no_tables" if is_unsuitable_content else no_result_reasons[0],
             metrics=metrics,
             issues=issues,
         )
@@ -229,6 +254,9 @@ def evaluate_extract_result(
             )
         )
         if config.skip_downstream_on_low_quality:
+            metrics["retryable"] = False
+            metrics["non_retryable"] = True
+            metrics["unsuitable_content"] = True
             return StepEvaluation(
                 step_name=STEP_NAME,
                 continue_pipeline=False,
@@ -237,6 +265,9 @@ def evaluate_extract_result(
                 metrics=metrics,
                 issues=issues,
             )
+        metrics["retryable"] = True
+        metrics["non_retryable"] = False
+        metrics["unsuitable_content"] = False
         return StepEvaluation(
             step_name=STEP_NAME,
             continue_pipeline=True,
@@ -246,6 +277,9 @@ def evaluate_extract_result(
             issues=issues,
         )
 
+    metrics["retryable"] = True
+    metrics["non_retryable"] = False
+    metrics["unsuitable_content"] = False
     return StepEvaluation(
         step_name=STEP_NAME,
         continue_pipeline=True,
@@ -254,7 +288,7 @@ def evaluate_extract_result(
         metrics=metrics,
         issues=issues,
     )
-
+    
 
 def collect_extract_data(
     *,
@@ -283,6 +317,9 @@ def collect_extract_data(
         "outcome": evaluation.outcome.value,
         "reason_code": evaluation.reason_code,
         "continue_pipeline": evaluation.continue_pipeline,
+        "retryable": evaluation.metrics.get("retryable", True),
+        "non_retryable": evaluation.metrics.get("non_retryable", False),
+        "unsuitable_content": evaluation.metrics.get("unsuitable_content", False),
         "issue_count": len(evaluation.issues),
         "json_path": json_path,
         "markdown_length": len(markdown_content),

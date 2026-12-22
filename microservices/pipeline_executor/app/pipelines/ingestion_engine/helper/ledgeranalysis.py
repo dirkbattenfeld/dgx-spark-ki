@@ -76,7 +76,6 @@ class LedgerAnalysisSettings(BaseSettings):
             "project_id",
             "last_success_hash",
             "last_run_id",
-            "updated_at",
             "runner_run_id",
             "obs_run_id",
             "obs_embed_metrics_model",

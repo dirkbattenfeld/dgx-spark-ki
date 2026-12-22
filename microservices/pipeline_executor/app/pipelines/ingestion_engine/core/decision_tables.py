@@ -259,6 +259,7 @@ STAGE_3_RULES = [
                 delta_operation="update_strict",
                 status=AssetStatus.SYNCED,
                 last_success_mtime=ctx.snapshot_item.mtime,
+                clear_last_error=True,
             ),
             "job_mutation": None,
         },
@@ -363,6 +364,7 @@ WORKER_STAGE_2_RULES = [
                 status=AssetStatus.SYNCED,
                 last_success_hash=ctx.job.target_hash,
                 last_success_mtime=ctx.job.target_mtime,
+                clear_last_error=True,
                 apply_pipeline_observability=True,
             ),
         },
@@ -400,6 +402,15 @@ WORKER_STAGE_3_RULES = [
             "active_command": JobCommand.NONE,
             "new_job_status": JobStatus.PENDING,
             "increment_retry": True,
+            "ledger_mutation": lambda ctx: LedgerFieldDelta(
+                tenant_id=ctx.job.tenant_id,
+                project_id=ctx.job.project_id,
+                asset_path=ctx.job.asset_path,
+                delta_operation="update_strict",
+                status=AssetStatus.PENDING,
+                last_error=ctx.error_message or str(ctx.execution_error),
+                apply_pipeline_observability=True,
+            )
         },
     ),
     DecisionRule(
@@ -409,12 +420,21 @@ WORKER_STAGE_3_RULES = [
                 ctx.execution_error is not None
                 and (ctx.job.retry_count + 1) >= ctx.job.max_retries
                 and ctx.job.operation in {OperationType.CREATE, OperationType.UPDATE}
-            )
+            ),
         ],
         actions={
             "active_command": JobCommand.DELETE_ARTIFACT,
             "new_job_status": JobStatus.DEAD_LETTER,
             "increment_retry": True,
+            "ledger_mutation": lambda ctx: LedgerFieldDelta(
+                tenant_id=ctx.job.tenant_id,
+                project_id=ctx.job.project_id,
+                asset_path=ctx.job.asset_path,
+                delta_operation="update_strict",
+                status=AssetStatus.FAILED,
+                last_error=ctx.error_message or str(ctx.execution_error),
+                apply_pipeline_observability=True,
+            ),
         },
     ),
     DecisionRule(
@@ -429,6 +449,15 @@ WORKER_STAGE_3_RULES = [
             "active_command": JobCommand.NONE,
             "new_job_status": JobStatus.DEAD_LETTER,
             "increment_retry": True,
+            "ledger_mutation": lambda ctx: LedgerFieldDelta(
+                tenant_id=ctx.job.tenant_id,
+                project_id=ctx.job.project_id,
+                asset_path=ctx.job.asset_path,
+                delta_operation="update_strict",
+                status=AssetStatus.FAILED,
+                last_error=ctx.error_message or str(ctx.execution_error),
+                apply_pipeline_observability=True,
+            ),
         },
     ),
     DecisionRule(

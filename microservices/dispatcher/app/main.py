@@ -47,7 +47,7 @@ logger = logging.getLogger("Dispatcher-Main")
 # ==========================================
 # GLOBALE VARIABLEN & SDK
 # ==========================================
-TIMEOUT = 600
+TIMEOUT = 1800
 BATCH_TIMEOUT = 0.05
 
 # Performance- und Zustandsmetriken für das TUI-Dashboard

@@ -267,7 +267,8 @@ async def effect_execute_job_payload(context: JobContext, **kwargs: Any) -> None
 async def effect_analyze_error(context: JobContext, **kwargs: Any) -> None:
     """Extrahiert die Fehlermeldung, wenn ein Fehler aufgetreten ist (Shell-Operation)."""
     if context.execution_error:
-        context.error_message = str(context.execution_error)
+        raw_msg = str(context.execution_error).strip()
+        context.error_message = raw_msg or f"{type(context.execution_error).__name__} (ohne Nachricht)"
         logger.warning(
             "⚠️ [Worker Effect] Fehler analysiert und extrahiert: %s", context.error_message
         )
