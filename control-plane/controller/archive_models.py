@@ -32,37 +32,7 @@ MAX_WORKERS = int(os.environ.get("ARCHIVE_MAX_WORKERS", "4"))
 #   "auto"     -> erst im lokalen HF-Cache (/root/.cache/huggingface/hub) suchen, sonst HF Hub
 #   "hf_cache" -> ausschließlich aus lokalem HF-Cache transformieren (kein Download)
 #   "hf_hub"   -> direkt von Hugging Face herunterladen
-MODELS: list[dict[str, Any]] = [
-    {
-        "repo_id": "Qwen/Qwen4-35B-A3B-FP8",
-        "revision": "main",
-        "folder": "Qwen4-35B-A3B-FP8",
-        "source": "hf_hub",
-    },
-    {
-        "repo_id": "Qwen/Qwen3.8-27B-FP8",
-        "revision": "main",
-        "folder": "Qwen3.8-27B-FP8",
-        "source": "hf_hub",
-    },
-    {
-        "repo_id": "RedHatAI/gemma-4-26B-A4B-it-NVFP4",
-        "revision": "main",
-        "folder": "gemma-4-26B-A4B-it-NVFP4",
-        "source": "hf_hub",
-    },
-    {
-        "repo_id": "Aleph-Alpha/Bienenelfe-1.1",
-        "revision": "main",
-        "folder": "Aleph-Alpha/Bienenelfe-1.1",
-        "source": "hf_hub",
-    },
-    {
-        "repo_id": "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4",
-        "revision": "main",
-        "folder": "NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4",
-        "source": "hf_hub",
-    },
+MODELS: list[dict[str, Any]] = [ 
     {
         "repo_id": "openai/gpt-oss-120b",
         "revision": "main",
@@ -81,6 +51,56 @@ MODELS: list[dict[str, Any]] = [
         "folder": "gemma-4-E2B-it",
         "source": "hf_hub",
     },
+    {
+        "repo_id": "openai/whisper-large-v3",
+        "revision": "main",
+        "folder": "openai-whisper-large-v3",
+        "source": "hf_hub",
+    },
+    {
+        "repo_id": "openai/whisper-large-v3-turbo",
+        "revision": "main",
+        "folder": "openai-whisper-large-v3-turbo",
+        "source": "hf_hub",
+    },
+    {
+        "repo_id": "microsoft/VibeVoice-ASR",
+        "revision": "main",
+        "folder": "microsoft-VibeVoice-ASR",
+        "source": "hf_hub",
+    },
+    {
+        "repo_id": "Qwen/Qwen3-ASR-1.7B-hf",
+        "revision": "main",
+        "folder": "Qwen-Qwen3-ASR-1.7B-hf",
+        "source": "hf_hub",
+    },
+    {
+        "repo_id": "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+        "revision": "main",
+        "folder": "mistralai-NemoChonk-Nano-95B-A7B-Preview",
+        "source": "hf_hub",
+    },
+    {
+        "repo_id": "unsloth/Qwen3.8-27B-GGUF",
+        "revision": "main",
+        "folder": "unsloth-Qwen3.8-27B-GGUF",
+        "source": "hf_hub",
+    },
+    {
+        "repo_id": "unsloth/Qwen3.8-Flash-Next-GGUF",
+        "revision": "main",
+        "folder": "unsloth-Qwen3.8-Flash-Next-GGUF",
+        "source": "hf_hub",
+    },
+    {
+        "repo_id": "unsloth/Qwen4-35B-A3B-GGUF",
+        "revision": "main",
+        "folder": "unsloth-Qwen4-35B-A3B-GGUF",
+        "source": "hf_hub",
+    },
+    
+         
 ]
 # ---------------------
 

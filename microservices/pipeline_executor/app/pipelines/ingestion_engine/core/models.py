@@ -26,7 +26,7 @@ class AssetStatus(str, Enum):
     PENDING = "pending"
     FAILED = "failed"
     DEAD_LETTER = "dead_letter"
-    # NEU: FILE_UNSUITABLE
+    FILE_UNSUITABLE = "file_unsuitable"
 
 class DiffStatus(str, Enum):
     UNCHANGED = "UNCHANGED"
@@ -51,7 +51,6 @@ class JobCommand(str, Enum):
     NONE = "NONE"
     EXECUTE_PAYLOAD = "EXECUTE_PAYLOAD"
     ANALYZE_ERROR = "ANALYZE_ERROR"
-#   PERSIST_RESULT = "PERSIST_RESULT"
     DELETE_ARTIFACT = "DELETE_ARTIFACT"
     
     
