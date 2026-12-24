@@ -17,7 +17,7 @@ async def main() -> None:
         settings=settings,
     )
 
-    for mode in ("all", "errors", "quality"):
+    for mode in ("all", "errors", "file_unsuitable", "quality"):
         res = await runner.run(
             tenant_id="ten1",
             project_id="pro1",

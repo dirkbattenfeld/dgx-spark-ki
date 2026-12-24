@@ -99,6 +99,13 @@ class JobWorkerService:
                     shared_env=self.shared_env,
                 )
 
+                # DEBUG (bei Bedarf aktivieren, wenn Nutzdaten/Bäume inspiziert werden sollen)
+                from observability.helper import format_dict_tree
+                print("\nDEBUG (JobWorkerService JobContext):", "=" * 100)
+                
+                print(format_dict_tree(ctx, max_list_items=20))
+                print("\n", "=" * 60)
+                        
                 # --- STAGE 3: Retry vs. DeadLetter Entscheidung ---
                 ctx = DecisionTableRunner.evaluate(ctx, WORKER_STAGE_3_RULES)
                 await EffectExecutionRunner.execute_command(

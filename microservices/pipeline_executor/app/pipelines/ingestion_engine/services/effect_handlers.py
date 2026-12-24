@@ -204,6 +204,7 @@ async def create_job_payload(context: JobContext, **kwargs: Any) -> None:
                    }
         overrides = {
             "Contextualize": {"enabled": False},     # config/pydantic_settings
+            "Embed": {"batch_size": 128},            # Warum kommt das nicht an und es wird dennoch mit dem default (64) gearbeitet?
             "StoreQdrant": {"collection_name": job.target_collection}
             }
         result = await RagIngestionSingleWrapper().execute(
@@ -212,11 +213,10 @@ async def create_job_payload(context: JobContext, **kwargs: Any) -> None:
         context.ingestion_result = result
         
         # DEBUG (bei Bedarf aktivieren, wenn Nutzdaten/Bäume inspiziert werden sollen)
-        from observability.helper import format_dict_tree
-        print("\nDEBUG (results engine):", "=" * 60)
-        
-        print(format_dict_tree(result, max_list_items=20))
-        print("\n", "=" * 60)
+        # from observability.helper import format_dict_tree
+        # print("\nDEBUG (incoming results engine):", "=" * 60)
+        # print(format_dict_tree(result, max_list_items=20))
+        # print("\n", "=" * 60)
         
         status = result.get("status")
         if status == "failed":

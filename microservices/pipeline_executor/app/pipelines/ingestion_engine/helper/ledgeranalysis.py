@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from pipelines.ingestion_engine.core.models import AssetStatus
 from pipelines.ingestion_engine.db.models import AssetRecordModel
 
-FilterMode = Literal["all", "errors", "quality"]
+FilterMode = Literal["all", "errors", "file_unsuitable", "quality"]
 GroupSpec = str | Sequence[str]
 
 DEFAULT_GROUP_BY: tuple[GroupSpec, ...] = (
@@ -90,6 +90,7 @@ class LedgerAnalysisSettings(BaseSettings):
 FILTER_SHORTCODES: dict[FilterMode, str] = {
     "all": "all",
     "errors": "err",
+    "file_unsuitable": "file_unsuitable",
     "quality": "quality",
 }
 
@@ -357,18 +358,25 @@ class LedgerAnalysisRunner:
             conditions.append(AssetRecordModel.target_collection == target_collection)
 
         if filter_mode == "errors":
-            error_conds = [
-                AssetRecordModel.last_has_errors.is_(True),
-                AssetRecordModel.last_error.is_not(None),
-                AssetRecordModel.last_stop_reason_code.is_not(None),
-                AssetRecordModel.last_stopped_by_step.is_not(None),
-                AssetRecordModel.last_doc_status.in_(["failed", "error"]),
-                AssetRecordModel.last_pipeline_status.in_(["failed", "error"]),
-            ]
+            error_conds=[]
+            #error_conds = [
+            #    AssetRecordModel.last_has_errors.is_(True),
+            #    AssetRecordModel.last_error.is_not(None),
+            #    AssetRecordModel.last_stop_reason_code.is_not(None),
+            #    AssetRecordModel.last_stopped_by_step.is_not(None),
+            #    AssetRecordModel.last_doc_status.in_(["failed", "error"]),
+            #    AssetRecordModel.last_pipeline_status.in_(["failed", "error"]),
+            #]
             if hasattr(AssetStatus, "FAILED"):
                 error_conds.append(AssetRecordModel.status == AssetStatus.FAILED)
             conditions.append(or_(*error_conds))
 
+        elif filter_mode == "file_unsuitable":
+                    unsuitable_conds = [
+                        AssetRecordModel.status == AssetStatus.FILE_UNSUITABLE,
+                    ]
+                    conditions.append(or_(*unsuitable_conds))
+                
         elif filter_mode == "quality":
             quality_conds = [
                 AssetRecordModel.extract_mean_grade.in_(self.settings.quality_poor_grades),
@@ -376,8 +384,14 @@ class LedgerAnalysisRunner:
                 AssetRecordModel.chunk_plausibility_avg < self.settings.quality_min_chunk_plausibility_avg,
                 AssetRecordModel.chunk_low_quality_ratio > self.settings.quality_max_chunk_low_quality_ratio,
             ]
-            conditions.append(or_(*quality_conds))
-
+            if quality_conds:
+                conditions.append(
+                    and_(
+                        AssetRecordModel.status == AssetStatus.SYNCED,
+                        or_(*quality_conds),
+                    )
+                )
+            
         stmt = (
             select(AssetRecordModel)
             .where(and_(*conditions))

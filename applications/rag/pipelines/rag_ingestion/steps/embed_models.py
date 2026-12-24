@@ -24,7 +24,7 @@ class EmbedConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     # Fachliche Parameter (Infinity Embeddings)
-    batch_size: int = 32
+    batch_size: int = 64
     model: str = "BAAI/bge-m3"
 
     # Steuerungs-Flags (Execution & Gatekeeping)

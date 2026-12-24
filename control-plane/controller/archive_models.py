@@ -34,48 +34,6 @@ MAX_WORKERS = int(os.environ.get("ARCHIVE_MAX_WORKERS", "4"))
 #   "hf_hub"   -> direkt von Hugging Face herunterladen
 MODELS: list[dict[str, Any]] = [ 
     {
-        "repo_id": "openai/gpt-oss-120b",
-        "revision": "main",
-        "folder": "gpt-oss-120b",
-        "source": "hf_hub",
-    },
-    {
-        "repo_id": "google/gemma-4-E4B-it",
-        "revision": "main",
-        "folder": "gemma-4-E4B-it",
-        "source": "hf_hub",
-    },
-    {
-        "repo_id": "google/gemma-4-E2B-it",
-        "revision": "main",
-        "folder": "gemma-4-E2B-it",
-        "source": "hf_hub",
-    },
-    {
-        "repo_id": "openai/whisper-large-v3",
-        "revision": "main",
-        "folder": "openai-whisper-large-v3",
-        "source": "hf_hub",
-    },
-    {
-        "repo_id": "openai/whisper-large-v3-turbo",
-        "revision": "main",
-        "folder": "openai-whisper-large-v3-turbo",
-        "source": "hf_hub",
-    },
-    {
-        "repo_id": "microsoft/VibeVoice-ASR",
-        "revision": "main",
-        "folder": "microsoft-VibeVoice-ASR",
-        "source": "hf_hub",
-    },
-    {
-        "repo_id": "Qwen/Qwen3-ASR-1.7B-hf",
-        "revision": "main",
-        "folder": "Qwen-Qwen3-ASR-1.7B-hf",
-        "source": "hf_hub",
-    },
-    {
         "repo_id": "mistralai/NemoChonk-Nano-95B-A7B-Preview",
         "revision": "main",
         "folder": "mistralai-NemoChonk-Nano-95B-A7B-Preview",

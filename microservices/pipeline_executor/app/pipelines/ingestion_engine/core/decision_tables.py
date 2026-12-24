@@ -29,6 +29,31 @@ class DecisionRule:
 
 class DecisionTableRunner:
     @staticmethod
+    # ToDo: Hilfsfunktion bis das Dict ingestion_result sauber in Pydantic geparst wird 
+    def has_retryable_error(context: Any) -> bool:
+        ingestion_result = getattr(context, "ingestion_result", None)
+        if isinstance(ingestion_result, dict):
+            results = ingestion_result.get("results")
+            if not isinstance(results, list) or not results:
+                return False
+            first_result = results[0]
+            if not isinstance(first_result, dict):
+                return False
+            control = first_result.get("control")
+            if not isinstance(control, dict):
+                return False
+            return bool(control.get("has_retryable_error", False))
+
+        # Falls ingestion_result doch einmal als Objekt statt Dict vorliegt
+        results = getattr(ingestion_result, "results", None)
+        if not isinstance(results, list) or not results:
+            return False
+        control = getattr(results[0], "control", None)
+        if isinstance(control, dict):
+            return bool(control.get("has_retryable_error", False))
+        return bool(getattr(control, "has_retryable_error", False))
+    
+    @staticmethod
     def evaluate(context: Any, rules: List[DecisionRule]) -> Any:
         for rule in rules:
             try:
@@ -51,6 +76,21 @@ class DecisionTableRunner:
 # --- RULES FÜR RECONCILER ---
 
 STAGE_1_RULES = [
+    DecisionRule(
+            name="FileUnsuitable",
+            conditions=[
+                lambda ctx: (
+                    ctx.snapshot_item is not None
+                    and ctx.ledger_record is not None
+                    and ctx.ledger_record.status == AssetStatus.FILE_UNSUITABLE
+                )
+            ],
+            actions={
+                "active_command": PipelineCommand.NONE,
+                "diff_status": DiffStatus.UNCHANGED,
+                "planned_action": PlannedAction.SKIP,
+            },
+        ),
     DecisionRule(
         name="PathAndMtimeUnchanged",
         conditions=[
@@ -390,11 +430,35 @@ WORKER_STAGE_2_RULES = [
 ]
 
 WORKER_STAGE_3_RULES = [
+        DecisionRule(
+        name="Error_Not_Retryable",
+        conditions=[
+            lambda ctx: (
+                # Klarer machen über explizites Signal der ingestion pipeline bzw. hier mit analyze_error
+                ctx.execution_error is not None and DecisionTableRunner.has_retryable_error(ctx) == False  
+            )
+        ],
+        actions={
+            "active_command": JobCommand.NONE,
+            "new_job_status": JobStatus.DEAD_LETTER,
+            "increment_retry": True,
+            "ledger_mutation": lambda ctx: LedgerFieldDelta(
+                tenant_id=ctx.job.tenant_id,
+                project_id=ctx.job.project_id,
+                asset_path=ctx.job.asset_path,
+                delta_operation="update_strict",
+                status=AssetStatus.FILE_UNSUITABLE,
+                last_error=ctx.error_message or str(ctx.execution_error),
+                apply_pipeline_observability=True,
+            )
+        },
+    ),
     DecisionRule(
         name="Error_Retry",
         conditions=[
             lambda ctx: (
-                ctx.execution_error is not None
+                # Klarer machen über explizites Signal der ingestion pipeline bzw. hier mit analyze_error
+                ctx.execution_error is not None and not DecisionTableRunner.has_retryable_error(ctx) == True
                 and (ctx.job.retry_count + 1) < ctx.job.max_retries
             )
         ],

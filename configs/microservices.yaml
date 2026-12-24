@@ -251,7 +251,7 @@ services:
     port: 7997
     queue_id: "standard"
     batching: true
-    max_batch_size: 32
+    max_batch_size: 128
     endpoints:
       embeddings:
         path: "/embeddings"
