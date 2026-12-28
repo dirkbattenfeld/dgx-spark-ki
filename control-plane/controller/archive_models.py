@@ -32,13 +32,7 @@ MAX_WORKERS = int(os.environ.get("ARCHIVE_MAX_WORKERS", "4"))
 #   "auto"     -> erst im lokalen HF-Cache (/root/.cache/huggingface/hub) suchen, sonst HF Hub
 #   "hf_cache" -> ausschließlich aus lokalem HF-Cache transformieren (kein Download)
 #   "hf_hub"   -> direkt von Hugging Face herunterladen
-MODELS: list[dict[str, Any]] = [ 
-    {
-        "repo_id": "mistralai/NemoChonk-Nano-95B-A7B-Preview",
-        "revision": "main",
-        "folder": "mistralai-NemoChonk-Nano-95B-A7B-Preview",
-        "source": "hf_hub",
-    },
+MODELS: list[dict[str, Any]] = [
     {
         "repo_id": "unsloth/Qwen3.8-27B-GGUF",
         "revision": "main",

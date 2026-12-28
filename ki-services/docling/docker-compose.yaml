@@ -9,7 +9,7 @@ services:
     restart: always
     shm_size: '4gb'
     volumes:
-      - ./app:/app
+      - ../../microservices/docling/app:/app
       - ../../libs:/libs
       - ${HF_HOME}:/root/.cache/huggingface:ro
     environment:
