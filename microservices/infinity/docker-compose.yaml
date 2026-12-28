@@ -5,7 +5,7 @@ services:
     container_name: infinity_cpu
     restart: always
     volumes:
-      - ${HF_HOME}:/app/.cache
+      - ${HF_HOME_PC}:/app/.cache
     ipc: host
     ulimits:
       memlock: -1

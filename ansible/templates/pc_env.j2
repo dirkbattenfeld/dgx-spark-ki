@@ -27,6 +27,11 @@ HF_HOME_PC={{ hf_home_pc }}
 # Docling Service Configuration
 DOCLING_WORKERS={{ docling_workers | default(2) }}
 
+# Infinity Embedding & Reranker Configuration
+INFINITY_EMBEDDING_MODEL={{ infinity_embedding_model | default('BAAI/bge-m3') }}
+INFINITY_RERANKER_MODEL={{ infinity_reranker_model | default('BAAI/bge-reranker-v2-m3') }}
+INFINITY_BATCH_SIZE={{ infinity_batch_size | default(32) }}
+
 # Ingestion Engine Tuning
 INGESTION_WORKER_CONCURRENCY={{ ingestion_worker_concurrency | default('2') }}
 INGESTION_BATCH_SIZE={{ ingestion_batch_size | default('100') }}
