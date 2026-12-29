@@ -22,9 +22,9 @@ INSPECT_DATABASE = False
 
 MAX_CONCURRENCY = 8   # Anzahl der Worker
 
-TEST_TENANT_ID = "ten1"
-TEST_PROJECT_ID = "pro1"
-TEST_TARGET_COLLECTION = "test4"
+TEST_TENANT_ID = "ten2"            # ten1
+TEST_PROJECT_ID = "paper"          # pro1
+TEST_TARGET_COLLECTION = "paper"   # test4
 
 from pipelines.ingestion_engine.core.config import settings
 from pipelines.ingestion_engine.core.infrastructure import InfrastructureContext
@@ -80,7 +80,7 @@ async def run_ingestion_engine():
         TEST_TARGET_COLLECTION,
     )
 
-    test_target_dir = Path("/workspace/projects/rag02/data")
+    test_target_dir = Path("/workspace/projects/rag/data/paper")          # .../rag02/data
     test_target_dir.mkdir(exist_ok=True, parents=True)
 
     pipeline_config = PipelineConfig(

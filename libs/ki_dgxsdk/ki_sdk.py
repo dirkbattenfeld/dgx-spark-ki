@@ -1,26 +1,37 @@
+import copy
+import logging
 import os
+import sys
+from abc import ABC, abstractmethod
+from pathlib import Path
+from typing import Any, Dict, Optional, Type
+
 import httpx
 import yaml
-from pathlib import Path
-import logging
-import copy
-from typing import Any, Dict, Optional, Type
-from abc import ABC, abstractmethod
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 logger = logging.getLogger("DGX_Client")
 
 # ==========================================
 # DISPATCHER PROTOKOLL 
-# ==========================================
-
+# ==========================================   
 class DispatcherJob(BaseModel):
     service_id: str
     endpoint: str
-    queue_id: str
-    batching: bool
-    max_batch_size: int
-    payload: Dict[str, Any]
+    payload: Dict[str, Any] = Field(default_factory=dict)
+    trace_id: Optional[str] = None
+
+# ==========================================
+# Hilfsfunktionen
+# ==========================================
+
+def _first_node_url(service_cfg: Dict[str, Any], default_port: int = 80) -> str:
+    nodes = service_cfg.get("nodes") or []
+    if nodes:
+        host = nodes[0].get("host", "localhost")
+        port = nodes[0].get("port", default_port)
+        return f"http://{host}:{port}"
+    return f"http://localhost:{default_port}"
 
 # ==========================================
 # TRANSPORT-SCHICHT (Reines I/O)
@@ -79,33 +90,25 @@ class HTTPXTransport(BaseTransport):
     
 
 class DispatcherTransport(HTTPXTransport):
-    """
-    Kapselt die Dispatcher-Logik vollautomatisch. Die logischen Clients 
-    (Mapping, VLLM) merken nicht, dass sie mit dem Dispatcher sprechen.
-    """
-    
     def __init__(self, dispatcher_url: str, service_id: str, service_cfg: Dict[str, Any]):
         super().__init__(dispatcher_url)
         self.service_id = service_id
         self.service_cfg = service_cfg
 
-    def _build_job(self, path: str, payload: Dict[str, Any]) -> dict:
-        # Der Job wird anhand der geladenen microservices.yaml gebaut
+    def _build_job(self, path: str, payload: Dict[str, Any], trace_id: Optional[str] = None) -> dict:
         job = DispatcherJob(
             service_id=self.service_id,
-            endpoint=path.lstrip("/"), # z.B. "chat" oder "extract"
-            queue_id=self.service_cfg.get("queue_id", "standard"),
-            batching=self.service_cfg.get("batching", False),
-            max_batch_size=self.service_cfg.get("max_batch_size", 1),
-            payload=payload
+            endpoint=path.lstrip("/"),
+            payload=payload,
+            trace_id=trace_id,
         )
         return job.model_dump()
 
-    def post(self, path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-        return super().post("/submit", self._build_job(path, payload))
+    def post(self, path: str, payload: Dict[str, Any], trace_id: Optional[str] = None) -> Dict[str, Any]:
+        return super().post("/submit", self._build_job(path, payload, trace_id=trace_id))
 
-    async def post_async(self, path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-        return await super().post_async("/submit", self._build_job(path, payload))
+    async def post_async(self, path: str, payload: Dict[str, Any], trace_id: Optional[str] = None) -> Dict[str, Any]:
+        return await super().post_async("/submit", self._build_job(path, payload, trace_id=trace_id))
     
 
 # ============================================
@@ -243,17 +246,7 @@ class MappingClient:
             current[target_key] = value
         else:
             current[target_key] = value
-
-    def _inject_at_path_old(self, data: Dict, path: str, value: Any):
-        """Injiziert einen Wert in einen Pfad, ohne bestehende Strukturen zu zerstören."""
-        parts = path.split(".")
-        current = data
-        for part in parts[:-1]:
-            # Wenn der Pfad nicht existiert, wird ein dict erstellt
-            current = current.setdefault(part, {})
-        current[parts[-1]] = value
-    
-    
+        
     def _get_deep_value(self, data: Dict[str, Any], path: str) -> Any:
         """Löst Punktnotationen wie 'steps.GenerateLLM.extras.model' rekursiv auf."""
         parts = path.split(".")
@@ -447,11 +440,7 @@ class QdrantService(MicroServiceClient):
     """
     def __init__(self, service_id: str, transport: BaseTransport, config: Dict[str, Any]):
         super().__init__(service_id, transport, config)
-        # Automatische Konfiguration aus deiner YAML extrahieren
-        self.host = self.config.get("host", "localhost")
-        self.port = self.config.get("port", 6333)
-        self.url = f"http://{self.host}:{self.port}"
-        
+        self.url = _first_node_url(self.config, default_port=6333)
         self._client = None
 
     @property
@@ -580,12 +569,14 @@ class DGX_Client:
         
         # 1. TRANSPORT-SCHICHT INJIZIEREN
         if self.use_dispatcher:
-            transport = DispatcherTransport(self.dispatcher_url, service_id=service_id, service_cfg=s_cfg)
+            transport = DispatcherTransport(
+                self.dispatcher_url,
+                service_id=service_id,
+                service_cfg=s_cfg,
+            )
         else:
-            host = s_cfg.get("host", "localhost")
-            port = s_cfg.get("port", 80)
-            transport = HTTPXTransport(base_url=f"http://{host}:{port}")
-
+            transport = HTTPXTransport(base_url=_first_node_url(s_cfg, default_port=80))
+            
         # 2. CLIENT-KLASSE AUTOMATISCH BESTIMMEN (Factory Logic)
         if service_id in self.registry: 
             client_class = self.registry[service_id]

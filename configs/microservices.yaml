@@ -1,21 +1,21 @@
 services:
   vllm:
-    host: "100.117.200.75"
-    port: 8888
-    queue_id: "standard"
-    batching: true
-    max_batch_size: 64
-    model_name: "" 
+    timeout_s: 1800
+    model_name: ""
+    nodes:
+      - host: "100.117.200.75"
+        port: 8888
+        max_concurrency: 6
     endpoints:
       chat:
         path: "/v1/chat/completions"
 
   docling:
-    host: "100.67.8.64"
-    port: 8889
-    queue_id: "standard"
-    batching: true
-    max_batch_size: "6"
+    timeout_s: 1800
+    nodes:
+      - host: "100.67.8.64"
+        port: 8889
+        max_concurrency: 2
     endpoints:
       extract:
         path: "/extract"
@@ -86,12 +86,12 @@ services:
             chunk_metrics: "metadata.chunk_metrics"
 
   rag_pipeline_service:
-    host: "100.67.8.64"
-    port: 8011
-    queue_id: "orchestrated"
-    batching: false
+    timeout_s: 1800
+    nodes:
+      - host: "100.67.8.64"
+        port: 8011
+        max_concurrency: 4
     endpoints:
-      
       # -------------------------------------------------------------
       # 1. RAG Request Pipeline (Anfragen & Chat)
       # -------------------------------------------------------------
@@ -109,7 +109,7 @@ services:
           # Payload-Mappings (für den Intro-Hook der Pipeline)
           prompt_query: "payload.prompt_query"
           prompt_llm: "payload.prompt_llm"
-          
+
           # Overrides-Mappings (für Step-Configs)
           collection_name: "overrides.SearchQdrant.collection_name"
           limit: "overrides.SearchQdrant.limit"
@@ -124,25 +124,24 @@ services:
           system_prompt: "overrides.GenerateLLM.system_prompt"
 
         output_mapping:
-            answer: "data.results.GenerateLLM.answer"
-            chunks: "data.results.FetchParents.hits"
+          answer: "data.results.GenerateLLM.answer"
+          chunks: "data.results.FetchParents.hits"
 
-            # Metadaten zur Generierung für den Header des Dashboards
-            generation_info: 
-              model: "data.results.GenerateLLM.model"
-              prompt_raw: "data.results.GenerateLLM.prompt"
-              tokens_input: "data.results.GenerateLLM.prompt_tokens"
-              tokens_output: "data.results.GenerateLLM.completion_tokens"
-              total_tokens: "data.results.GenerateLLM.extras.total_tokens"
-              context_blocks_used: "data.results.GenerateLLM.extras.context_blocks_used"
-                  
-            # --- Execution Meta ---
-            meta:
-              run_id: "data.results._meta.run_id"
-              pipeline_status: "data.pipeline_status.status"
-              step_status: "data.pipeline_status.steps"
-              pipeline_id: "pipeline_id"   
-    
+          # Metadaten zur Generierung für den Header des Dashboards
+          generation_info:
+            model: "data.results.GenerateLLM.model"
+            prompt_raw: "data.results.GenerateLLM.prompt"
+            tokens_input: "data.results.GenerateLLM.prompt_tokens"
+            tokens_output: "data.results.GenerateLLM.completion_tokens"
+            total_tokens: "data.results.GenerateLLM.extras.total_tokens"
+            context_blocks_used: "data.results.GenerateLLM.extras.context_blocks_used"
+
+          # --- Execution Meta ---
+          meta:
+            run_id: "data.results._meta.run_id"
+            pipeline_status: "data.pipeline_status.status"
+            step_status: "data.pipeline_status.steps"
+            pipeline_id: "pipeline_id"
 
       # -------------------------------------------------------------
       # 2. RAG Ingestion Single Pipeline (Verarbeitung lokaler/einzelner Files)
@@ -190,7 +189,7 @@ services:
           meta:
             run_id: "data.results._meta.run_id"
             pipeline_status: "data.result.status"  # Status aus Pipeline Steps
-            pipeline_id: "pipeline_id"   
+            pipeline_id: "pipeline_id"
 
       # -------------------------------------------------------------
       # 3. RAG Ingestion Streaming Pipeline (Verarbeitung via S3 Globbing)
@@ -205,32 +204,33 @@ services:
           # Payload zur Steuerung des S3-Scans im Intro-Hook
           s3_bucket: "payload.s3_bucket"
           s3_glob_pattern: "payload.s3_glob_pattern"
-          
+
           # Overrides
           collection_name: "overrides.StoreQdrant.collection_name"
           child_max_tokens: "overrides.chunk.child_max_tokens"
           detailed_tables: "overrides.extract.detailed_tables"
           ocr_enabled: "overrides.extract.ocr_enabled"
           max_concurrent_documents: "overrides.env.max_concurrent_documents"
-        
+
         output_mapping:
           # --- Status & Pipeline Identifikatoren ---
           pipeline_status: "data.pipeline_status"
-          
+
           # --- Aggregiertes Outro-Ergebnis ---
           summary: "data.summary"
           processed_files: "data.processed_files"
-          
+
           meta:
             run_id: "data.run_id"
             pipeline_status: "data.pipeline_status"
-            pipeline_id: "pipeline_id"   
-      
+            pipeline_id: "pipeline_id"
+
   flux:
-    host: "100.117.200.75"
-    port: 8890 
-    queue_id: "standard"
-    batching: false
+    timeout_s: 300
+    nodes:
+      - host: "100.117.200.75"
+        port: 8890
+        max_concurrency: 1
     endpoints:
       generate:
         path: "/generate"
@@ -247,11 +247,11 @@ services:
           status: "status"
 
   infinity:
-    host: "100.117.200.75"
-    port: 7997
-    queue_id: "standard"
-    batching: true
-    max_batch_size: 32
+    timeout_s: 300
+    nodes:
+      - host: "100.117.200.75"
+        port: 7997
+        max_concurrency: 4
     endpoints:
       embeddings:
         path: "/embeddings"
@@ -269,10 +269,11 @@ services:
         nested_mappings: {}
 
   qdrant:
-    host: "100.67.8.64"
-    port: 6333
-    queue_id: "qdrant"
-    batching: false
+    timeout_s: 60
+    nodes:
+      - host: "100.67.8.64"
+        port: 6333
+        max_concurrency: 12
     endpoints:
       query_points:
         path: "/collections/{collection_name}/points/query"
@@ -283,5 +284,4 @@ services:
           score_threshold: 0.2
           with_payload: true
         nested_mappings: {}
-
-
+        

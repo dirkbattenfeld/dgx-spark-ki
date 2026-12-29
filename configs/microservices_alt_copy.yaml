@@ -4,29 +4,29 @@ services:
     port: 8888
     queue_id: "standard"
     batching: true
-    max_batch_size: 16
+    max_batch_size: 64
     model_name: "" 
     endpoints:
       chat:
         path: "/v1/chat/completions"
 
   docling:
-    host: "100.117.200.75"
+    host: "100.67.8.64"
     port: 8889
     queue_id: "standard"
     batching: true
-    max_batch_size: 10
+    max_batch_size: "6"
     endpoints:
       extract:
         path: "/extract"
         defaults:
-          source_pdf: ""
+          source_doc: ""
           start_page: null
           end_page: null
           detailed_tables: true
           ocr_enabled: true
         input_mapping:
-          source_pdf: "source_pdf"
+          source_doc: "source_doc"
           start_page: "start_page"
           end_page: "end_page"
           detailed_tables: "detailed_tables"
@@ -38,6 +38,8 @@ services:
           tables_path: "tables_path"
           log_path: "log_path"
           status: "status"
+          confidence: "confidence"
+          extract_metrics: "extract_metrics"
           markdown: "markdown"
           meta_processed:
             pages: "meta_processed.pages"
@@ -45,6 +47,7 @@ services:
             ocr_active: "meta_processed.ocr_active"
             cuda_device: "meta_processed.cuda_device"
             extracted_tables_count: "meta_processed.extracted_tables_count"
+            confidence: "meta_processed.confidence"
 
       chunk:
         path: "/chunk"
@@ -74,10 +77,13 @@ services:
         output_mapping:
           parents: "parents"
           children: "children"
+          chunk_metrics: "chunk_metrics"
+          chunks_path: "chunks_path"
           metadata:
             total_parents: "metadata.total_parents"
             total_children: "metadata.total_children"
             tokenizer: "metadata.tokenizer"
+            chunk_metrics: "metadata.chunk_metrics"
 
   rag_pipeline_service:
     host: "100.67.8.64"
@@ -263,7 +269,7 @@ services:
         nested_mappings: {}
 
   qdrant:
-    host: "100.67.8.64"  
+    host: "100.67.8.64"
     port: 6333
     queue_id: "qdrant"
     batching: false
