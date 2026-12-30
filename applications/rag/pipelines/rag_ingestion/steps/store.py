@@ -7,6 +7,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Callable, Dict, Generator, List, Optional, Tuple, TypeVar
 
+from qdrant_client.http.exceptions import UnexpectedResponse
 from qdrant_client.models import (
     Distance,
     FieldCondition,
@@ -73,24 +74,52 @@ def _collect_chunk_overrides_by_step(trace: PipelineTrace) -> Dict[str, Dict[str
     return overrides_by_step
 
 
+async def _create_collection_if_missing(
+    client: Any,
+    collection_name: str,
+    label: str,
+    create_fn,
+) -> None:
+    try:
+        await create_fn()
+        logger.info(f"🆕 [Qdrant] {label} '{collection_name}' automatisch angelegt.")
+    except UnexpectedResponse as exc:
+        msg = str(exc).lower()
+        if exc.status_code == 409 or "already exists" in msg:
+            logger.debug(
+                f"ℹ️ [Qdrant] {label} '{collection_name}' wurde parallel bereits angelegt."
+            )
+            return
+        raise
+
 async def _ensure_collections(client: Any, config: StoreConfig) -> str:
     parent_col = config.parent_collection_name or f"{config.collection_name}_parents"
 
     collections_response = await client.get_collections()
-    existing = [c.name for c in collections_response.collections]
+    existing = {c.name for c in collections_response.collections}
 
     if config.collection_name not in existing:
         dist = Distance.COSINE if config.distance == "Cosine" else Distance.DOT
-        await client.create_collection(
+        await _create_collection_if_missing(
+            client=client,
             collection_name=config.collection_name,
-            vectors_config={"dense": VectorParams(size=config.vector_size, distance=dist)},
+            label="Kollektion",
+            create_fn=lambda: client.create_collection(
+                collection_name=config.collection_name,
+                vectors_config={"dense": VectorParams(size=config.vector_size, distance=dist)},
+            ),
         )
         logger.info(f"🆕 [Qdrant] Kollektion '{config.collection_name}' automatisch angelegt.")
 
     if parent_col not in existing:
-        await client.create_collection(
+        await _create_collection_if_missing(
+            client=client,
             collection_name=parent_col,
-            vectors_config={},
+            label="Parent-Kollektion",
+            create_fn=lambda: client.create_collection(
+                collection_name=parent_col,
+                vectors_config={},
+            ),
         )
         logger.info(f"🆕 [Qdrant] Parent-Kollektion '{parent_col}' automatisch angelegt.")
 
