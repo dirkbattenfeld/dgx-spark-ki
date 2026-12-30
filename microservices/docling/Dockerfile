@@ -21,18 +21,17 @@ RUN pip uninstall -y numpy && \
     pip install --no-cache-dir "numpy<2.0"
 
 # Tesserocr Bindings separat kompilieren und installieren
-RUN pip install --no-cache-dir tesserocr
-
-# Docling Installation (inkl. HybridChunker für structure-aware Chunking)
-RUN pip install --no-cache-dir "docling[accelerate]"
+RUN pip install --no-cache-dir "tesserocr>=2.7.0,<3.0.0"
 
 RUN pip install --no-cache-dir \
-    uvicorn \
-    fastapi \
-    python-multipart \
-    einops \
-    fsspec \
-    s3fs
+    "docling[accelerate]==2.150.0" \
+    "docling-core==2.106.0" \
+    "fastapi>=0.115.0,<1.0.0" \
+    "uvicorn[standard]>=0.30.0,<1.0.0" \
+    "python-multipart>=0.0.9,<1.0.0" \
+    "einops>=0.8.0,<1.0.0" \
+    "fsspec>=2024.6.0" \
+    "s3fs>=2024.6.0" \
 
 COPY libs /libs
 RUN pip install -e /libs

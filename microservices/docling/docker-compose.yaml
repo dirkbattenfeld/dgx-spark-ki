@@ -4,7 +4,7 @@ services:
       context: ../..
       dockerfile: microservices/docling/Dockerfile
     env_file: ../../.env
-    image: docling:v1.2_cpu
+    image: docling:v1.3_cpu
     container_name: docling_cpu
     restart: always
     shm_size: '4gb'

@@ -1,10 +1,10 @@
 services:
   docling:
-#    build:
-#      context: ../..
-#      dockerfile: ki-services/docling/Dockerfile
+    build:
+      context: ../..
+      dockerfile: ki-services/docling/Dockerfile
     env_file: ../../.env
-    image: docling:v1.2
+    image: docling:v1.3
     container_name: docling
     restart: always
     shm_size: '4gb'
