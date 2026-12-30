@@ -1,21 +1,24 @@
 services:
   vllm:
-    host: "{{ vllm_ip }}"
-    port: 8888
-    queue_id: "standard"
-    batching: true
-    max_batch_size: 64
-    model_name: "" 
+    timeout_s: 1800
+    model_name: ""
+    nodes:
+      - host: "{{ vllm_ip }}"
+        port: 8888
+        max_concurrency: 16 
     endpoints:
       chat:
         path: "/v1/chat/completions"
 
   docling:
-    host: "{{ docling_ip }}"
-    port: 8889
-    queue_id: "standard"
-    batching: true
-    max_batch_size: "{{ docling_workers }}"
+    timeout_s: 1800
+    nodes: 
+      - host: "{{ pc_ip }}"
+        port: 8889
+        max_concurrency: 12
+      - host: "{{ gx10_ip }}"
+        port: 8889
+        max_concurrency: 8      
     endpoints:
       extract:
         path: "/extract"
@@ -86,12 +89,12 @@ services:
             chunk_metrics: "metadata.chunk_metrics"
 
   rag_pipeline_service:
-    host: "{{ rag_pipeline_service_ip }}"
-    port: 8011
-    queue_id: "orchestrated"
-    batching: false
+    timeout_s: 1800
+    nodes:
+      - host: "{{ rag_pipeline_service_ip }}"
+        port: 8011
+        max_concurrency: 1
     endpoints:
-      
       # -------------------------------------------------------------
       # 1. RAG Request Pipeline (Anfragen & Chat)
       # -------------------------------------------------------------
@@ -227,10 +230,11 @@ services:
             pipeline_id: "pipeline_id"   
       
   flux:
-    host: "{{ flux_ip }}"
-    port: 8890 
-    queue_id: "standard"
-    batching: false
+    timeout_s: 600
+    nodes:
+      - host: "{{ flux_ip }}"
+        port: 8890 
+        max_concurrency: 1
     endpoints:
       generate:
         path: "/generate"
@@ -247,11 +251,14 @@ services:
           status: "status"
 
   infinity:
-    host: "{{ infinity_ip }}"
-    port: 7997
-    queue_id: "standard"
-    batching: true
-    max_batch_size: 32
+    timeout_s: 300
+    node:
+      - host: "{{ gx10_ip }}"
+        port: 7997
+        max_concurrency: 32
+      - host: "{{ pc_ip }}"
+        port: 7997
+        max_concurrency: 16
     endpoints:
       embeddings:
         path: "/embeddings"
@@ -269,10 +276,11 @@ services:
         nested_mappings: {}
 
   qdrant:
-    host: "{{ qdrant_ip }}"
-    port: 6333
-    queue_id: "qdrant"
-    batching: false
+    timeout_s: 60
+    node:
+      - host: "{{ qdrant_ip }}"
+        port: 6333
+        max_concurrency: 12
     endpoints:
       query_points:
         path: "/collections/{collection_name}/points/query"

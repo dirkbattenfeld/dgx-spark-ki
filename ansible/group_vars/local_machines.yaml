@@ -27,7 +27,7 @@ postgres_port: 5432
 hf_home_pc: "/models/huggingface_cache"
 
 # Docling Service Configuration
-docling_workers: 6
+docling_workers: 12
 
 # Infinity Service Configuration
 infinity_embedding_model: "BAAI/bge-m3"

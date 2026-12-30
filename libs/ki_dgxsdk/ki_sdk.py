@@ -471,7 +471,7 @@ class DGX_Client:
         self,
         config_path: Optional[str] = None,
         config_data: Optional[Dict[str, Any]] = None,
-        use_dispatcher: bool = False,
+        use_dispatcher: bool = True,
         dispatcher_url: Optional[str] = None,
     ):
         self.use_dispatcher = use_dispatcher
@@ -575,7 +575,22 @@ class DGX_Client:
                 service_cfg=s_cfg,
             )
         else:
-            transport = HTTPXTransport(base_url=_first_node_url(s_cfg, default_port=80))
+            import traceback
+            target_url = _first_node_url(s_cfg, default_port=80)
+            stack = traceback.extract_stack()[:-1]
+            caller_frames = [
+                f"{f.filename}:{f.lineno} in {f.name}()"
+                for f in stack[-4:]
+            ]
+            logger.info(
+                "🔀 [SDK Direct Transport] service_id=%s läuft mit use_dispatcher=False "
+                "(target_url=%s) | Aufruferkette: %s",
+                service_id,
+                target_url,
+                " -> ".join(caller_frames),
+            )
+            transport = HTTPXTransport(base_url=target_url)
+            #transport = HTTPXTransport(base_url=_first_node_url(s_cfg, default_port=80))
             
         # 2. CLIENT-KLASSE AUTOMATISCH BESTIMMEN (Factory Logic)
         if service_id in self.registry: 

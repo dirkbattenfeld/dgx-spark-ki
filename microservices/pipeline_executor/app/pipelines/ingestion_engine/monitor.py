@@ -46,7 +46,7 @@ def _build_monitor_frame(
     return "\n".join(lines) + "\n"
 
 
-async def monitor_loop(tenant_id: str = "ten1", project_id: str = "pro1") -> None:
+async def monitor_loop(tenant_id: str = "ten2", project_id: str = "paper") -> None:
     settings = LedgerAnalysisSettings()
     runner = LedgerAnalysisRunner(
         session_factory=async_session_maker,
