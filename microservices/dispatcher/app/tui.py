@@ -50,7 +50,7 @@ def render_dashboard(snap: dict) -> str:
                 f"{node['failed']:>8} | "
                 f"{lat_str:>10}"
             )
-
+        lines.append("-" * 104)
     lines.append("=" * 104)
     return "\n".join(lines) + "\n"
 

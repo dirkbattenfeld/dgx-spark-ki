@@ -17,7 +17,7 @@ services:
       - PYTORCH_ALLOC_CONF=expandable_segments:True
       - HF_HOME=/root/.cache/huggingface
       - TESSDATA_PREFIX=/usr/share/tesseract-ocr/5/tessdata/
-      - HF_HUB_OFFLINE=0  #1 für offline, um Nachladen von Modellen zu verhindern
+      - HF_HUB_OFFLINE=1  #1 für offline, um Nachladen von Modellen zu verhindern
     ports:
       - "8889:8889"
     working_dir: /app

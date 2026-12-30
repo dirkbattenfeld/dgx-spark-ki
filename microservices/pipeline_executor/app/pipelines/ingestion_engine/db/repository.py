@@ -6,6 +6,7 @@ from typing import Any, Dict, Optional
 from uuid import UUID, uuid4
 
 from sqlalchemy import and_, delete, select, tuple_
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pipelines.ingestion_engine.core.models import (
@@ -377,19 +378,68 @@ class IngestionRepository:
     async def apply_job_and_ledger_mutation(
         self,
         job_id: UUID,
-        new_job_status: JobStatus,
+        new_job_status: Optional[JobStatus],
         increment_retry: bool,
         error_message: Optional[str],
         ledger_mutation: Optional[LedgerFieldDelta],
         error_code: Optional[str] = None,
         ingestion_result: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """Wendet Worker-Statusänderung und optionales Ledger-Delta rein mechanisch an."""
+        """
+        Wendet Worker-Statusänderung und optionales Ledger-Delta an.
+        Fängt die wahrscheinlichsten Programmlogik-/Invariantenfehler vor dem DB-Flush ab,
+        protokolliert sie als ERROR und führt bei kritischen Defekten auf DEAD_LETTER,
+        damit der Worker-Loop weiterlaufen kann.
+        """
         job = await self.session.get(IngestionJobModel, job_id)
         if not job:
+            logger.warning("⚠️ [Repository] Job %s nicht in ingestion_jobs gefunden; überspringe.", job_id)
             return
 
         now = datetime.now(timezone.utc)
+        logic_fault_reasons: list[str] = []
+
+        # 1. Guard: new_job_status darf bei NOT NULL nie None sein
+        if new_job_status is None:
+            logic_fault_reasons.append("new_job_status ist None (fehlender Regel-Match oder Logikfehler)")
+            new_job_status = JobStatus.DEAD_LETTER
+            increment_retry = True
+
+        # 2. Guard: Retry-Zähler sauber halten
+        if job.retry_count is None:
+            logic_fault_reasons.append("job.retry_count war None; auf 0 normalisiert")
+            job.retry_count = 0
+
+        if ledger_mutation is not None:
+            # 3. Guard: Pflichtschlüssel für Ledger-Operationen prüfen
+            if not (
+                ledger_mutation.tenant_id
+                and ledger_mutation.project_id
+                and ledger_mutation.asset_path
+            ):
+                logic_fault_reasons.append("ledger_mutation hat unvollständigen Asset-Schlüssel")
+                ledger_mutation = None
+
+            # 4. Guard: Bei update_strict darf status nicht None sein, wenn ein Asset-Status gesetzt werden soll
+            elif ledger_mutation.delta_operation == "update_strict" and ledger_mutation.status is None:
+                logic_fault_reasons.append(
+                    f"ledger_mutation.status ist None bei update_strict für Asset {ledger_mutation.asset_path}"
+                )
+
+        if logic_fault_reasons:
+            fault_summary = "; ".join(logic_fault_reasons)
+            logger.error(
+                "🚨 [Logic Guard] Programmlogik-Defekt bei job_id=%s abgefangen -> setze %s: %s",
+                job_id,
+                new_job_status,
+                fault_summary,
+            )
+            if not error_message:
+                error_message = f"Logic Guard abgefangener Fehler: {fault_summary}"
+            if not error_code:
+                error_code = "LOGIC_INVARIANT_GUARD"
+
+        # Job-Felder anwenden
         job.status = new_job_status
         job.updated_at = now
 
@@ -397,7 +447,7 @@ class IngestionRepository:
             job.finished_at = now
 
         if increment_retry:
-            job.retry_count += 1
+            job.retry_count = (job.retry_count or 0) + 1
 
         if error_message is not None:
             job.stacktrace = error_message
@@ -405,77 +455,103 @@ class IngestionRepository:
         if error_code is not None:
             job.error_code = error_code
 
-        if ledger_mutation:
+        # Ledger-Mutation anwenden (mit Schutz vor fehlendem/vorhandenem Asset)
+        if ledger_mutation is not None:
             asset = await self._get_orm_asset(
                 ledger_mutation.tenant_id,
                 ledger_mutation.project_id,
                 ledger_mutation.asset_path,
             )
 
-            obs_columns: Optional[Dict[str, Any]] = None  
-            obs_metrics: Optional[Dict[str, Any]] = None  
+            obs_columns: Optional[Dict[str, Any]] = None
+            obs_metrics: Optional[Dict[str, Any]] = None
             has_ingestion_payload = isinstance(ingestion_result, dict)
-            
-            if ledger_mutation.apply_pipeline_observability:  
-                obs_columns, obs_metrics = self._extract_ledger_observability(ingestion_result)
-            
+
+            if ledger_mutation.apply_pipeline_observability:
+                try:
+                    obs_columns, obs_metrics = self._extract_ledger_observability(ingestion_result)
+                except Exception as obs_exc:
+                    logger.error(
+                        "🚨 [Observability Guard] Fehler beim Extrahieren der Observability für job_id=%s: %s",
+                        job_id,
+                        obs_exc,
+                    )
+                    obs_columns, obs_metrics = None, None
+
             match ledger_mutation.delta_operation:
                 case "insert":
                     if asset:
-                        raise ValueError(
-                            f"Worker-Invarianten-Fehler: Asset {(ledger_mutation.tenant_id, ledger_mutation.project_id, ledger_mutation.asset_path)} existiert bereits."
-                        )
-                    new_asset = AssetRecordModel(
-                        tenant_id=ledger_mutation.tenant_id,
-                        project_id=ledger_mutation.project_id,
-                        asset_path=ledger_mutation.asset_path,
-                        last_success_hash=ledger_mutation.last_success_hash or "",
-                        last_success_mtime=ledger_mutation.last_success_mtime or now,
-                        status=ledger_mutation.status or AssetStatus.PENDING,
-                        last_error=ledger_mutation.last_error,
-                    )
-                    if ledger_mutation.apply_pipeline_observability and obs_columns is not None: 
-                        self._apply_observability_to_orm_asset(
-                            new_asset,
-                            obs_columns,
-                            obs_metrics,
-                            overwrite_none=has_ingestion_payload,
-                        )
-                    self.session.add(new_asset)
-                    
-                case "delete":
-                    if asset:
-                        await self.session.delete(asset)
-                
-                case "update_strict":
-                    if not asset:
-                        key = (
+                        logger.error(
+                            "🚨 [Ledger Guard] Asset (%s, %s, %s) existiert bei 'insert' bereits; "
+                            "wechsle auf Aktualisierung statt Crash.",
                             ledger_mutation.tenant_id,
                             ledger_mutation.project_id,
                             ledger_mutation.asset_path,
                         )
-                        raise ValueError(
-                            f"Worker-Invarianten-Fehler: Asset {key} existiert nicht."
+                        if ledger_mutation.status is not None:
+                            asset.status = ledger_mutation.status
+                        if ledger_mutation.last_error is not None:
+                            asset.last_error = ledger_mutation.last_error
+                    else:
+                        new_asset = AssetRecordModel(
+                            tenant_id=ledger_mutation.tenant_id,
+                            project_id=ledger_mutation.project_id,
+                            asset_path=ledger_mutation.asset_path,
+                            last_success_hash=ledger_mutation.last_success_hash or "",
+                            last_success_mtime=ledger_mutation.last_success_mtime or now,
+                            status=ledger_mutation.status or AssetStatus.PENDING,
+                            last_error=ledger_mutation.last_error,
                         )
-                    if ledger_mutation.status is not None:
-                        asset.status = ledger_mutation.status
-                    if ledger_mutation.last_success_hash is not None:
-                        asset.last_success_hash = ledger_mutation.last_success_hash
-                    if ledger_mutation.last_success_mtime is not None:
-                        asset.last_success_mtime = ledger_mutation.last_success_mtime
-                    if getattr(ledger_mutation, "clear_last_error", False):
-                        asset.last_error = None
-                    elif ledger_mutation.last_error is not None:
-                        asset.last_error = ledger_mutation.last_error
-                    if ledger_mutation.apply_pipeline_observability and obs_columns is not None:  
-                        self._apply_observability_to_orm_asset(
-                            asset,
-                            obs_columns,
-                            obs_metrics,
-                            overwrite_none=has_ingestion_payload,
+                        if ledger_mutation.apply_pipeline_observability and obs_columns is not None:
+                            self._apply_observability_to_orm_asset(
+                                new_asset,
+                                obs_columns,
+                                obs_metrics,
+                                overwrite_none=has_ingestion_payload,
+                            )
+                        self.session.add(new_asset)
+
+                case "delete":
+                    if asset:
+                        await self.session.delete(asset)
+
+                case "update_strict":
+                    if not asset:
+                        logger.error(
+                            "🚨 [Ledger Guard] Asset (%s, %s, %s) fehlt bei 'update_strict' für job_id=%s; "
+                            "überspringe Ledger-Update statt Crash.",
+                            ledger_mutation.tenant_id,
+                            ledger_mutation.project_id,
+                            ledger_mutation.asset_path,
+                            job_id,
                         )
-            
-            if ledger_mutation.apply_pipeline_observability:  
+                    else:
+                        if ledger_mutation.status is not None:
+                            asset.status = ledger_mutation.status
+                        if ledger_mutation.last_success_hash is not None:
+                            asset.last_success_hash = ledger_mutation.last_success_hash
+                        if ledger_mutation.last_success_mtime is not None:
+                            asset.last_success_mtime = ledger_mutation.last_success_mtime
+                        if getattr(ledger_mutation, "clear_last_error", False):
+                            asset.last_error = None
+                        elif ledger_mutation.last_error is not None:
+                            asset.last_error = ledger_mutation.last_error
+                        if ledger_mutation.apply_pipeline_observability and obs_columns is not None:
+                            self._apply_observability_to_orm_asset(
+                                asset,
+                                obs_columns,
+                                obs_metrics,
+                                overwrite_none=has_ingestion_payload,
+                            )
+
+                case other_op:
+                    logger.error(
+                        "🚨 [Ledger Guard] Unbekannte delta_operation='%s' für job_id=%s; überspringe Ledger-Delta.",
+                        other_op,
+                        job_id,
+                    )
+
+            if ledger_mutation.apply_pipeline_observability:
                 logger.info(
                     "📊 [Ledger Observability] Persistiert für Asset (%s, %s, %s) [doc_status=%s, chunks=%s/%s].",
                     ledger_mutation.tenant_id,
@@ -484,9 +560,19 @@ class IngestionRepository:
                     obs_columns.get("last_doc_status") if obs_columns is not None else None,
                     obs_columns.get("chunks_stored") if obs_columns is not None else None,
                     obs_columns.get("chunks_total") if obs_columns is not None else None,
-                )            
+                )
 
-        await self.session.flush()
+        # 5. Savepoint rund um den Flush, damit DB-/Constraint-Fehler die äußere Session nicht vergiften
+        try:
+            async with self.session.begin_nested():
+                await self.session.flush()
+        except SQLAlchemyError as db_exc:
+            logger.error(
+                "💥 [DB Flush Fehler] Konnte Mutation für job_id=%s nicht flushen: %s",
+                job_id,
+                db_exc,
+            )
+            raise
 
 
     async def reconciler_startup_housekeeping(

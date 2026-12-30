@@ -60,6 +60,7 @@ class JobWorkerService:
         )
         return total_processed
 
+
     async def _worker_lane_loop(self, worker_id: int) -> int:
         """Einzelne Worker-Lane mit eigener, isolierter UoW-Instanz."""
         processed = 0
@@ -82,6 +83,9 @@ class JobWorkerService:
             )
             ctx = JobContext(job=job)
 
+            # [HARDENING] Merker, ob bereits im Stage-Block ein Crash aufgetreten ist.
+            stage_crashed = False
+
             try:
                 # --- STAGE 1: Payload ausführen ---
                 ctx = DecisionTableRunner.evaluate(ctx, WORKER_STAGE_1_RULES)
@@ -102,10 +106,9 @@ class JobWorkerService:
                 # DEBUG (bei Bedarf aktivieren, wenn Nutzdaten/Bäume inspiziert werden sollen)
                 from observability.helper import format_dict_tree
                 print("\nDEBUG (JobWorkerService JobContext):", "=" * 100)
-                
                 print(format_dict_tree(ctx, max_list_items=20))
                 print("\n", "=" * 60)
-                        
+
                 # --- STAGE 3: Retry vs. DeadLetter Entscheidung ---
                 ctx = DecisionTableRunner.evaluate(ctx, WORKER_STAGE_3_RULES)
                 await EffectExecutionRunner.execute_command(
@@ -115,28 +118,103 @@ class JobWorkerService:
                 )
 
             except Exception as e:
+                # [HARDENING] Crash in den Stages abfangen:
+                # JobStatus und AssetStatus auf DEAD_LETTER setzen, Retry erhöhen
+                # und den Fehler im Job/Ledger hinterlegen (zur manuellen Prüfung,
+                # bevor ggf. künftig auf FILE_UNSUITABLE geschärft wird).
+                stage_crashed = True
+                error_text = f"{type(e).__name__}: {e}"
                 logger.error(
-                    "❌ [Worker Lane %d] Unerwarteter Fehler bei Job %s: %s",
+                    "❌ [Worker Lane %d] Stage-Crash bei Job %s -> setze Job & Asset auf DEAD_LETTER: %s",
                     worker_id,
                     job_id,
-                    e,
+                    error_text,
                     exc_info=True,
                 )
-                ctx.new_job_status = JobStatus.FAILED
-                ctx.error_message = str(e)
+
+                ctx.new_job_status = JobStatus.DEAD_LETTER
                 ctx.increment_retry = True
+                ctx.error_message = error_text
+
+                # [HARDENING] LedgerFieldDelta passend zu deinen Feldern aufbauen
+                # (nur bei CREATE/UPDATE; bei DELETE kein Asset überschreiben).
+                if job.operation in {OperationType.CREATE, OperationType.UPDATE}:
+                    ctx.ledger_mutation = LedgerFieldDelta(
+                        tenant_id=job.tenant_id,
+                        project_id=job.project_id,
+                        asset_path=job.asset_path,
+                        delta_operation="update_strict",
+                        status=AssetStatus.DEAD_LETTER,
+                        last_error=error_text,
+                        apply_pipeline_observability=False,
+                        clear_last_error=False,
+                    )
+                else:
+                    ctx.ledger_mutation = None
 
             # --- TRANSAKTION B: Atomare Persistenz (Frische UoW für den Commit) ---
-            uow_persist = AsyncUnitOfWork(self.async_session_maker)
-            async with uow_persist as persist_uow:
-                await persist_uow.repo.apply_job_and_ledger_mutation(
-                    job_id=job_id,
-                    new_job_status=ctx.new_job_status,
-                    increment_retry=ctx.increment_retry,
-                    error_message=getattr(ctx, "error_message", None),
-                    ledger_mutation=getattr(ctx, "ledger_mutation", None),
-                    ingestion_result=getattr(ctx, "ingestion_result", None),
+            # [HARDENING] Eigener try/except-Block um Transaktion B:
+            # AsyncUnitOfWork rollt bei Exception automatisch zurück; danach wird
+            # in einer frischen UoW der Fallback auf DEAD_LETTER versucht.
+            try:
+                uow_persist = AsyncUnitOfWork(self.async_session_maker)
+                async with uow_persist as persist_uow:
+                    await persist_uow.repo.apply_job_and_ledger_mutation(
+                        job_id=job_id,
+                        new_job_status=ctx.new_job_status,
+                        increment_retry=ctx.increment_retry,
+                        error_message=ctx.error_message,
+                        ledger_mutation=ctx.ledger_mutation,
+                        ingestion_result=ctx.ingestion_result,
+                    )
+            except Exception as persist_exc:
+                # [HARDENING] Persistenz-Crash abfangen: Job und (falls möglich)
+                # Asset in einer frischen UoW auf DEAD_LETTER setzen und Fehler loggen.
+                persist_error_text = (
+                    f"Persist-Crash (stage_crashed={stage_crashed}): "
+                    f"{type(persist_exc).__name__}: {persist_exc}"
                 )
+                logger.error(
+                    "💥 [Worker Lane %d] DB-Persistenzfehler bei Job %s -> Fallback auf DEAD_LETTER: %s",
+                    worker_id,
+                    job_id,
+                    persist_error_text,
+                    exc_info=True,
+                )
+
+                try:
+                    uow_fallback = AsyncUnitOfWork(self.async_session_maker)
+                    async with uow_fallback as fallback_uow:
+                        fallback_ledger_mutation = None
+                        if job.operation in {OperationType.CREATE, OperationType.UPDATE}:
+                            fallback_ledger_mutation = LedgerFieldDelta(
+                                tenant_id=job.tenant_id,
+                                project_id=job.project_id,
+                                asset_path=job.asset_path,
+                                delta_operation="update_strict",
+                                status=AssetStatus.DEAD_LETTER,
+                                last_error=persist_error_text,
+                                apply_pipeline_observability=False,
+                                clear_last_error=False,
+                            )
+
+                        await fallback_uow.repo.apply_job_and_ledger_mutation(
+                            job_id=job_id,
+                            new_job_status=JobStatus.DEAD_LETTER,
+                            increment_retry=True,
+                            error_message=persist_error_text,
+                            ledger_mutation=fallback_ledger_mutation,
+                            ingestion_result=None,
+                        )
+                except Exception as fallback_exc:
+                    # [HARDENING] Letzte Sicherheitsstufe: Worker-Lane läuft weiter.
+                    logger.critical(
+                        "🛑 [Worker Lane %d] Auch Fallback-DEAD_LETTER für Job %s fehlgeschlagen: %s",
+                        worker_id,
+                        job_id,
+                        fallback_exc,
+                        exc_info=True,
+                    )
 
             processed += 1
 

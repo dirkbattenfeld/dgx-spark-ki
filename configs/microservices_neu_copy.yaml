@@ -5,7 +5,7 @@ services:
     nodes:
       - host: "100.117.200.75"
         port: 8888
-        max_concurrency: 6
+        max_concurrency: 16
     endpoints:
       chat:
         path: "/v1/chat/completions"
@@ -15,7 +15,10 @@ services:
     nodes:
       - host: "100.67.8.64"
         port: 8889
-        max_concurrency: 2
+        max_concurrency: 8
+      - host: "100.117.200.75"
+        port: 8889
+        max_concurrency: 12
     endpoints:
       extract:
         path: "/extract"
@@ -251,7 +254,10 @@ services:
     nodes:
       - host: "100.117.200.75"
         port: 7997
-        max_concurrency: 4
+        max_concurrency: 32
+      - host: "100.67.8.64"
+        port: 7997
+        max_concurrency: 16
     endpoints:
       embeddings:
         path: "/embeddings"

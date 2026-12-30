@@ -412,7 +412,8 @@ WORKER_STAGE_2_RULES = [
     DecisionRule(
         name="Path_Success_Delete",
         conditions=[
-            lambda ctx: ctx.execution_error is None and ctx.job.operation == OperationType.DELETE
+            lambda ctx: ctx.execution_error is None 
+            and ctx.job.operation == OperationType.DELETE
         ],
         actions={
             "active_command": JobCommand.NONE,
@@ -435,7 +436,8 @@ WORKER_STAGE_3_RULES = [
         conditions=[
             lambda ctx: (
                 # Klarer machen über explizites Signal der ingestion pipeline bzw. hier mit analyze_error
-                ctx.execution_error is not None and DecisionTableRunner.has_retryable_error(ctx) == False  
+                ctx.execution_error is not None 
+                and DecisionTableRunner.has_retryable_error(ctx) == False  
             )
         ],
         actions={
@@ -458,7 +460,8 @@ WORKER_STAGE_3_RULES = [
         conditions=[
             lambda ctx: (
                 # Klarer machen über explizites Signal der ingestion pipeline bzw. hier mit analyze_error
-                ctx.execution_error is not None and not DecisionTableRunner.has_retryable_error(ctx) == True
+                ctx.execution_error is not None 
+                and DecisionTableRunner.has_retryable_error(ctx)
                 and (ctx.job.retry_count + 1) < ctx.job.max_retries
             )
         ],

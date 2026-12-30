@@ -14,20 +14,20 @@ services:
       - ${HF_HOME}:/root/.cache/huggingface:ro
     environment:
       - HF_TOKEN=${HF_TOKEN}
-      - NVIDIA_VISIBLE_DEVICES=all
+#      - NVIDIA_VISIBLE_DEVICES=all
       - PYTORCH_ALLOC_CONF=expandable_segments:True
       - HF_HOME=/root/.cache/huggingface
       - TESSDATA_PREFIX=/usr/share/tesseract-ocr/5/tessdata/
-      - HF_HUB_OFFLINE=1
+      - HF_HUB_OFFLINE=1  #1 für offline, um Nachladen von Modellen zu verhindern
     ports:
       - "8889:8889"
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
+#    deploy:
+#      resources:
+#        reservations:
+#          devices:
+#            - driver: nvidia
+#              count: all
+#              capabilities: [gpu]
     working_dir: /app
     tty: true
     stdin_open: true
