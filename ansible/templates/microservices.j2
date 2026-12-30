@@ -252,7 +252,7 @@ services:
 
   infinity:
     timeout_s: 300
-    node:
+    nodes:
       - host: "{{ gx10_ip }}"
         port: 7997
         max_concurrency: 32
@@ -277,7 +277,7 @@ services:
 
   qdrant:
     timeout_s: 60
-    node:
+    nodes:
       - host: "{{ qdrant_ip }}"
         port: 6333
         max_concurrency: 12

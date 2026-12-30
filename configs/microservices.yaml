@@ -5,20 +5,20 @@ services:
     nodes:
       - host: "100.117.200.75"
         port: 8888
-        max_concurrency: 16
+        max_concurrency: 16 
     endpoints:
       chat:
         path: "/v1/chat/completions"
 
   docling:
     timeout_s: 1800
-    nodes:
+    nodes: 
       - host: "100.67.8.64"
         port: 8889
         max_concurrency: 12
       - host: "100.117.200.75"
         port: 8889
-        max_concurrency: 8
+        max_concurrency: 8      
     endpoints:
       extract:
         path: "/extract"
@@ -93,7 +93,7 @@ services:
     nodes:
       - host: "100.67.8.64"
         port: 8011
-        max_concurrency: 4
+        max_concurrency: 1
     endpoints:
       # -------------------------------------------------------------
       # 1. RAG Request Pipeline (Anfragen & Chat)
@@ -112,7 +112,7 @@ services:
           # Payload-Mappings (für den Intro-Hook der Pipeline)
           prompt_query: "payload.prompt_query"
           prompt_llm: "payload.prompt_llm"
-
+          
           # Overrides-Mappings (für Step-Configs)
           collection_name: "overrides.SearchQdrant.collection_name"
           limit: "overrides.SearchQdrant.limit"
@@ -127,24 +127,25 @@ services:
           system_prompt: "overrides.GenerateLLM.system_prompt"
 
         output_mapping:
-          answer: "data.results.GenerateLLM.answer"
-          chunks: "data.results.FetchParents.hits"
+            answer: "data.results.GenerateLLM.answer"
+            chunks: "data.results.FetchParents.hits"
 
-          # Metadaten zur Generierung für den Header des Dashboards
-          generation_info:
-            model: "data.results.GenerateLLM.model"
-            prompt_raw: "data.results.GenerateLLM.prompt"
-            tokens_input: "data.results.GenerateLLM.prompt_tokens"
-            tokens_output: "data.results.GenerateLLM.completion_tokens"
-            total_tokens: "data.results.GenerateLLM.extras.total_tokens"
-            context_blocks_used: "data.results.GenerateLLM.extras.context_blocks_used"
-
-          # --- Execution Meta ---
-          meta:
-            run_id: "data.results._meta.run_id"
-            pipeline_status: "data.pipeline_status.status"
-            step_status: "data.pipeline_status.steps"
-            pipeline_id: "pipeline_id"
+            # Metadaten zur Generierung für den Header des Dashboards
+            generation_info: 
+              model: "data.results.GenerateLLM.model"
+              prompt_raw: "data.results.GenerateLLM.prompt"
+              tokens_input: "data.results.GenerateLLM.prompt_tokens"
+              tokens_output: "data.results.GenerateLLM.completion_tokens"
+              total_tokens: "data.results.GenerateLLM.extras.total_tokens"
+              context_blocks_used: "data.results.GenerateLLM.extras.context_blocks_used"
+                  
+            # --- Execution Meta ---
+            meta:
+              run_id: "data.results._meta.run_id"
+              pipeline_status: "data.pipeline_status.status"
+              step_status: "data.pipeline_status.steps"
+              pipeline_id: "pipeline_id"   
+    
 
       # -------------------------------------------------------------
       # 2. RAG Ingestion Single Pipeline (Verarbeitung lokaler/einzelner Files)
@@ -192,7 +193,7 @@ services:
           meta:
             run_id: "data.results._meta.run_id"
             pipeline_status: "data.result.status"  # Status aus Pipeline Steps
-            pipeline_id: "pipeline_id"
+            pipeline_id: "pipeline_id"   
 
       # -------------------------------------------------------------
       # 3. RAG Ingestion Streaming Pipeline (Verarbeitung via S3 Globbing)
@@ -207,32 +208,32 @@ services:
           # Payload zur Steuerung des S3-Scans im Intro-Hook
           s3_bucket: "payload.s3_bucket"
           s3_glob_pattern: "payload.s3_glob_pattern"
-
+          
           # Overrides
           collection_name: "overrides.StoreQdrant.collection_name"
           child_max_tokens: "overrides.chunk.child_max_tokens"
           detailed_tables: "overrides.extract.detailed_tables"
           ocr_enabled: "overrides.extract.ocr_enabled"
           max_concurrent_documents: "overrides.env.max_concurrent_documents"
-
+        
         output_mapping:
           # --- Status & Pipeline Identifikatoren ---
           pipeline_status: "data.pipeline_status"
-
+          
           # --- Aggregiertes Outro-Ergebnis ---
           summary: "data.summary"
           processed_files: "data.processed_files"
-
+          
           meta:
             run_id: "data.run_id"
             pipeline_status: "data.pipeline_status"
-            pipeline_id: "pipeline_id"
-
+            pipeline_id: "pipeline_id"   
+      
   flux:
-    timeout_s: 300
+    timeout_s: 600
     nodes:
       - host: "100.117.200.75"
-        port: 8890
+        port: 8890 
         max_concurrency: 1
     endpoints:
       generate:
@@ -290,4 +291,5 @@ services:
           score_threshold: 0.2
           with_payload: true
         nested_mappings: {}
-        
+
+

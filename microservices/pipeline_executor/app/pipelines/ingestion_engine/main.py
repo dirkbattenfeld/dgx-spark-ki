@@ -20,7 +20,7 @@ RUN_RECONCILIATION = True
 RUN_JOB_WORKER = True
 INSPECT_DATABASE = False
 
-MAX_CONCURRENCY = 8   # Anzahl der Worker
+MAX_CONCURRENCY = 20   # Anzahl der Worker
 
 TEST_TENANT_ID = "ten2"            # ten1
 TEST_PROJECT_ID = "paper"          # pro1

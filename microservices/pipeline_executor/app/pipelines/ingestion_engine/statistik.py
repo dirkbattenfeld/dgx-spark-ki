@@ -19,8 +19,8 @@ async def main() -> None:
 
     for mode in ("all", "errors", "file_unsuitable", "quality"):
         res = await runner.run(
-            tenant_id="ten1",
-            project_id="pro1",
+            tenant_id="ten2",
+            project_id="paper",
             filter_mode=mode,  # type: ignore[arg-type]
             group_by=DEFAULT_GROUP_BY,
         )
