@@ -33,10 +33,10 @@ RUN pip install --no-cache-dir \
     "fsspec>=2024.6.0" \
     "s3fs>=2024.6.0" \
 
-COPY libs /libs
-RUN pip install -e /libs
+#COPY libs /libs
+#RUN pip install -e /libs
 
-COPY microservices/docling/app/ .
+#COPY microservices/docling/app/ .
 
 ENV PYTHONPATH=/app:/libs
 

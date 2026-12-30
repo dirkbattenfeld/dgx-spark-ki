@@ -33,15 +33,15 @@ RUN pip install --no-cache-dir \
     "fsspec>=2024.6.0" \
     "s3fs>=2024.6.0" \
 
-COPY libs /libs
-RUN pip install -e /libs
+#COPY libs /libs
+#RUN pip install -e /libs
 
-COPY ki-services/docling/app/ .
+#COPY ki-services/docling/app/ .
 
 ENV PYTHONPATH=/app:/libs
 
 # Verhindert, dass der Container jedes mal Modell updates sucht
-ENV HF_HUB_OFFLINE=1
+#ENV HF_HUB_OFFLINE=1
 
 
 
