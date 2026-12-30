@@ -136,7 +136,7 @@ async def lifespan(app: FastAPI):
     logger.info("Starte Docling Microservice ...")
     try:
         runtime.storage = StorageClient()
-        runtime.device = "cuda" if torch.cuda.is_available() else "cpu"
+        runtime.device = "cpu" #"cuda" if torch.cuda.is_available() else "cpu"
         logger.info("Starte Initialisierung auf Device: %s", runtime.device.upper())
 
         # Standard-Converter (ACCURATE + OCR aktiv) und Standard-Tokenizer vorwärmen
